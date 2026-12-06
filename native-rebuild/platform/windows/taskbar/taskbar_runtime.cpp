@@ -18,6 +18,21 @@ bool TrayInteractionActive() {
     return wcscmp(name,L"Shell_TrayWnd")==0 || wcscmp(name,L"NotifyIconOverflowWindow")==0 ||
         wcscmp(name,L"TopLevelWindowForOverflowXamlIsland")==0;
 }
+// 光标是否位于任务栏唤醒带（屏幕底边往上 80px）。
+// 透明内核运行时会顶掉系统自动隐藏的悬停展开，所以全隐藏模式改为外壳自己判断。
+bool CursorInTaskbarBand() {
+    POINT point{};
+    if (!GetCursorPos(&point)) return false;
+    const HMONITOR monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfoW(monitor, &info)) return false;
+    const RECT& area = info.rcMonitor;
+    constexpr int band = 80;      // 任务栏高度（150% DPI 下约 72）+ 余量
+    constexpr int overshoot = 8;  // 允许光标越过屏幕底边
+    return point.y >= area.bottom - band && point.y <= area.bottom + overshoot &&
+           point.x >= area.left && point.x < area.right;
+}
 bool Equal(const taskbar::Status& a, const taskbar::Status& b) {
     return a.preferences == b.preferences && a.mode == b.mode && a.error == b.error &&
         a.running == b.running && a.pendingRecovery == b.pendingRecovery && a.taskbars == b.taskbars &&
@@ -124,7 +139,15 @@ struct TaskbarRuntime::Impl {
         unsigned failures = 0;
         ULONGLONG due = 0;
         bool settle = false;
+        bool edgeReveal = false;
         for (;;) {
+            // 全隐藏 + 自动隐藏：由光标位置决定是否显示任务栏
+            {
+                const auto edgePrefs = controller->Snapshot().preferences;
+                edgeReveal = edgePrefs.enabled && edgePrefs.autoHideTaskbar &&
+                    edgePrefs.hideBehavior == taskbar::HideBehavior::FullyHidden &&
+                    CursorInTaskbarBand();
+            }
             std::optional<taskbar::Preferences> request;
             bool stop = false, demand = false, reveal = false;
             {
@@ -135,7 +158,7 @@ struct TaskbarRuntime::Impl {
                 if (revealUntil && GetTickCount64() >= revealUntil) {
                     revealUntil = TrayInteractionActive() ? GetTickCount64() + 1000 : 0;
                 }
-                reveal = revealUntil != 0;
+                reveal = revealUntil != 0 || edgeReveal;
                 ResetEvent(requestEvent);
                 if (!stop) cancel = false;
             }

@@ -132,6 +132,18 @@ bool Controller::ApplyHiding(const Preferences& preferences) {
         hideApplied_ = true;
         return true;
     }
+    // 全隐藏模式：显示/隐藏完全由外壳按鼠标位置决定（见 taskbar_runtime 的
+    // 边缘唤醒）。这里绝不能再去改系统的自动隐藏设置——透明内核和系统自动隐藏
+    // 在同一个任务栏窗口上抢状态，会把悬停展开顶回去，表现为"移到底边不弹出"。
+    if (preferences.hideBehavior == HideBehavior::FullyHidden) {
+        bool windowsAutoHide = false;
+        if (port_.ReadAutoHide(windowsAutoHide) == Error::None && windowsAutoHide)
+            port_.SetAutoHide(false);
+        observingAutoHide_ = false;
+        if (!ApplyVisibility(true)) return false;
+        hideApplied_ = true;
+        return true;
+    }
     if (yieldedAutoHide_) return true;
     bool current = false;
     auto error = port_.ReadAutoHide(current);
