@@ -10,6 +10,7 @@
 #include <propkey.h>
 #include <exdisp.h>
 #include <shldisp.h>
+#include <tlhelp32.h>
 #include <wrl/client.h>
 #include <dwmapi.h>
 #include <algorithm>
@@ -169,27 +170,73 @@ void ResolveExplorerLocations(std::vector<Window>& windows) {
     }
 }
 
+// 进程 → 父进程，一次快照给整轮枚举用。
+std::map<DWORD, DWORD> ProcessParents() {
+    std::map<DWORD, DWORD> parents;
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return parents;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    if (Process32FirstW(snapshot, &entry)) {
+        do { parents[entry.th32ProcessID] = entry.th32ParentProcessID; } while (Process32NextW(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+    return parents;
+}
+
+// 有些程序的主界面跑在子进程里（Steam 的界面进程是 steamwebhelper.exe），
+// 只按窗口所属进程的 exe 归档会让它在 Dock 里对不上自己的固定图标：
+// 图标显示未运行、点击去"启动"一个已经在跑的程序，表现就是点了没反应。
+// 这里把已知助手进程归到它的启动器 exe 上。
+std::wstring LauncherOwner(DWORD pid, const std::wstring& process, const std::map<DWORD, DWORD>& parents) {
+    static const std::pair<const wchar_t*, const wchar_t*> helpers[] = {
+        {L"steamwebhelper.exe", L"steam.exe"},
+        {L"epicwebhelper.exe", L"epicgameslauncher.exe"},
+    };
+    const auto name = std::filesystem::path(process).filename().wstring();
+    const wchar_t* owner = nullptr;
+    for (const auto& helper : helpers)
+        if (_wcsicmp(name.c_str(), helper.first) == 0) owner = helper.second;
+    if (!owner) return {};
+    DWORD current = pid;
+    for (int depth = 0; depth < 6; ++depth) {
+        const auto parent = parents.find(current);
+        if (parent == parents.end() || !parent->second || parent->second == current) break;
+        current = parent->second;
+        const auto parentImage = ImagePath(current);
+        if (parentImage.empty()) continue;
+        if (_wcsicmp(std::filesystem::path(parentImage).filename().c_str(), owner) == 0) return parentImage;
+    }
+    return {};
+}
+
 std::vector<Window> Windows() {
     std::vector<Window> windows;
     std::map<DWORD, std::wstring> images;
-    std::pair<std::vector<Window>*, std::map<DWORD, std::wstring>*> context{&windows, &images};
+    const auto parents = ProcessParents();
+    struct Context { std::vector<Window>* windows; std::map<DWORD, std::wstring>* images;
+                     const std::map<DWORD, DWORD>* parents; } context{&windows, &images, &parents};
     EnumWindows([](HWND window, LPARAM data) -> BOOL {
-        auto& state = *reinterpret_cast<std::pair<std::vector<Window>*, std::map<DWORD, std::wstring>*>*>(data);
+        auto& state = *reinterpret_cast<Context*>(data);
         if (!TaskbarWindow(window)) return TRUE;
         DWORD pid = 0;
         GetWindowThreadProcessId(window, &pid);
-        auto found = state.second->find(pid);
-        if (found == state.second->end()) found = state.second->emplace(pid, ImagePath(pid)).first;
+        auto found = state.images->find(pid);
+        if (found == state.images->end()) found = state.images->emplace(pid, ImagePath(pid)).first;
         const auto& process = found->second;
         const bool hosted = _wcsicmp(std::filesystem::path(process).filename().c_str(), L"ApplicationFrameHost.exe") == 0;
-        const auto image = hosted ? HostedSettings(window, pid) : process;
+        std::wstring image = hosted ? HostedSettings(window, pid) : process;
+        if (!image.empty() && !hosted) {
+            const auto owner = LauncherOwner(pid, process, *state.parents);
+            if (!owner.empty()) image = owner;
+        }
         if (image.empty()) return TRUE;
         const auto normalized = organizer::NormalizeLocalPath(OrganizerUtf8(image));
         if (!normalized) return TRUE;
         const bool explorer = _wcsicmp(std::filesystem::path(image).filename().c_str(), L"explorer.exe") == 0;
         wchar_t name[64]{};
         if (explorer) GetClassNameW(window, name, ARRAYSIZE(name));
-        state.first->push_back({window, PathKey(*normalized), *normalized, {},
+        state.windows->push_back({window, PathKey(*normalized), *normalized, {},
                                 explorer && (wcscmp(name, L"CabinetWClass") == 0 || wcscmp(name, L"ExploreWClass") == 0)});
         return TRUE;
     }, reinterpret_cast<LPARAM>(&context));
