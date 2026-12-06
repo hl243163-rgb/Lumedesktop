@@ -18,20 +18,24 @@ bool TrayInteractionActive() {
     return wcscmp(name,L"Shell_TrayWnd")==0 || wcscmp(name,L"NotifyIconOverflowWindow")==0 ||
         wcscmp(name,L"TopLevelWindowForOverflowXamlIsland")==0;
 }
-// 光标是否位于任务栏唤醒带（屏幕底边往上 80px）。
-// 透明内核运行时会顶掉系统自动隐藏的悬停展开，所以全隐藏模式改为外壳自己判断。
-bool CursorInTaskbarBand() {
+// 光标相对任务栏的两个位置：是否踩到底边触发线，是否停在任务栏区域里。
+// 触发线只有 5px，避免 Dock 图标（贴着底部）每次悬停都把任务栏顶出来挡住点击。
+struct CursorZone { bool edge = false; bool overBar = false; };
+CursorZone CursorZoneNearTaskbar() {
+    CursorZone zone;
     POINT point{};
-    if (!GetCursorPos(&point)) return false;
+    if (!GetCursorPos(&point)) return zone;
     const HMONITOR monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
     MONITORINFO info{};
     info.cbSize = sizeof(info);
-    if (!GetMonitorInfoW(monitor, &info)) return false;
+    if (!GetMonitorInfoW(monitor, &info)) return zone;
     const RECT& area = info.rcMonitor;
-    constexpr int band = 80;      // 任务栏高度（150% DPI 下约 72）+ 余量
-    constexpr int overshoot = 8;  // 允许光标越过屏幕底边
-    return point.y >= area.bottom - band && point.y <= area.bottom + overshoot &&
-           point.x >= area.left && point.x < area.right;
+    if (point.x < area.left || point.x >= area.right) return zone;
+    constexpr int trigger = 5;   // 屏幕最底部 5px 才算"要叫出任务栏"
+    constexpr int bar = 96;      // 任务栏高度（150% DPI 下约 72）+ 余量
+    zone.edge = point.y >= area.bottom - trigger && point.y <= area.bottom + 8;
+    zone.overBar = point.y >= area.bottom - bar && point.y <= area.bottom + 8;
+    return zone;
 }
 bool Equal(const taskbar::Status& a, const taskbar::Status& b) {
     return a.preferences == b.preferences && a.mode == b.mode && a.error == b.error &&
@@ -140,13 +144,22 @@ struct TaskbarRuntime::Impl {
         ULONGLONG due = 0;
         bool settle = false;
         bool edgeReveal = false;
+        bool edgeLatched = false;
         for (;;) {
             // 全隐藏 + 自动隐藏：由光标位置决定是否显示任务栏
             {
                 const auto edgePrefs = controller->Snapshot().preferences;
-                edgeReveal = edgePrefs.enabled && edgePrefs.autoHideTaskbar &&
-                    edgePrefs.hideBehavior == taskbar::HideBehavior::FullyHidden &&
-                    CursorInTaskbarBand();
+                const bool edgeMode = edgePrefs.enabled && edgePrefs.autoHideTaskbar &&
+                    edgePrefs.hideBehavior == taskbar::HideBehavior::FullyHidden;
+                if (edgeMode) {
+                    const auto zone = CursorZoneNearTaskbar();
+                    // 一旦叫出来，就保持在任务栏区域内可见，方便继续点图标
+                    edgeReveal = edgeLatched ? zone.overBar : zone.edge;
+                    edgeLatched = edgeReveal;
+                } else {
+                    edgeReveal = false;
+                    edgeLatched = false;
+                }
             }
             std::optional<taskbar::Preferences> request;
             bool stop = false, demand = false, reveal = false;

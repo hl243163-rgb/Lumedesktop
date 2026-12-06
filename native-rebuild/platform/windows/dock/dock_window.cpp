@@ -496,7 +496,9 @@ struct DockWindow::Impl {
             overlayOrigin = {std::min(info.rcWork.left + offset, std::max(info.rcWork.left, info.rcWork.right - height)) - flippedDepth, along};
             break;
         case dock::Edge::Right: overlayOrigin = {std::max(info.rcWork.left, info.rcWork.right - height - offset), along}; break;
-        default: overlayOrigin = {along, std::max(info.rcWork.top, info.rcWork.bottom - height - offset)}; break;
+        // 贴底：任务栏由 Lume 全隐藏 + 光标唤醒，工作区仍会为它预留高度，
+        // 这里直接以屏幕底边为基准，让 Dock 真正落到最下方。
+        default: overlayOrigin = {along, std::max(info.rcMonitor.top, info.rcMonitor.bottom - height - offset)}; break;
         }
         // The bar's content is constant (a near-transparent fill under the glass):
         // render it once at the widest size and show a slice of it each frame.

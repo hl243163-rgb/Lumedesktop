@@ -356,13 +356,13 @@ bool BringForward(HWND window, bool animateActivation) {
         // Prepare both minimized and background windows before their native activation.
         SendMessageTimeoutW(window, dock_animation::ActivatedMessage(), 0, 0, SMTO_ABORTIFHUNG, 200, nullptr);
     }
-    const auto restore = [animateActivation](HWND hwnd) {
+    const auto restore = [](HWND hwnd) {
         if (!IsIconic(hwnd)) return;
-        // Let the app's own UI thread perform its restore, as with a title-bar command.
-        if (animateActivation) {
-            SendMessageTimeoutW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0, SMTO_ABORTIFHUNG, 250, nullptr);
-            if (!IsIconic(hwnd)) return;
-        }
+        // 始终先走标题栏那条路（WM_SYSCOMMAND/SC_RESTORE）：程序自己处理还原，
+        // 例如 Steam 这类被最小化钩子寄存到屏幕外的窗口，外部 ShowWindow(SW_RESTORE)
+        // 会被忽略、窗口一直停在 -32000 —— 表现就是"点 Dock 图标打不开"。
+        SendMessageTimeoutW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0, SMTO_ABORTIFHUNG, 250, nullptr);
+        if (!IsIconic(hwnd)) return;
         ShowWindow(hwnd, SW_RESTORE);
     };
     restore(window);
