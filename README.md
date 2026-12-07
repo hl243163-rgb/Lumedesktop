@@ -1,51 +1,178 @@
 # Lume Desktop 1.8.0
 
-Windows 桌面美化客户端：静态/动态壁纸、桌面组件、任务栏美化、Dock、启动台、灵动岛、音乐播放与歌词。
+> 把 Windows 桌面收拾成自己喜欢的样子：壁纸、组件、任务栏、Dock、启动台、灵动岛、音乐，全在一个客户端里。
 
-当前版本 **1.8.0**，Windows 10/11 x64。
+[![Release](https://img.shields.io/github/v/release/hl243163-rgb/Lumedesktop?label=release)](https://github.com/hl243163-rgb/Lumedesktop/releases/latest)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey)](#)
 
-## 更新
+![Lume 桌面概览](showcase/lume-desktop-overview.jpg)
 
-### 1.8.0
+<sub>日历 / 天气 / 性能监控 / 时钟 / 启动台 / Dock，壁纸为动态森林</sub>
 
-- **任务栏透明与自动隐藏可以同时使用**：隐藏改由外壳接管，任务栏窗口保留（分层透明 + alpha 0），不再 `SW_HIDE`，透明内核不会掉线；光标进入屏幕最底 5px 唤出，离开即收起。
-- **Dock 与任务栏互不遮挡**：任务栏隐藏时 Dock 贴屏幕底边，任务栏显示时 Dock 让到工作区底边避让，避免点击落到任务栏上。
-- **修复 Steam 等程序点 Dock 图标打不开**：还原窗口改走 `WM_SYSCOMMAND/SC_RESTORE` 并等待重试（被最小化钩子寄存到 -32000 的窗口对外部 `ShowWindow` 无反应）；`steamwebhelper.exe` 这类界面进程按父进程链归到 `steam.exe`，Dock 能正确识别运行状态。
-- **任务栏掉线保护**：5 分钟内连续 3 次掉线、或核心 30 秒未就绪，自动退回原生任务栏并持久化关闭，日志分类 `taskbar-flap`。
-- 版本号同步到 1.8.0。
+---
 
-### 1.1.7
+## 这是什么
 
-- 修复任务栏点击无响应（掉线看门狗 + `taskbar-flap` 日志）。
+Lume 是一个 Windows 桌面美化客户端：原生 Win32 + WebView2 界面，自带一套桌面小组件、任务栏接管、Dock 与启动台，以及一个内置音乐播放器。它不替换资源管理器，而是在桌面上叠一层自己的窗口，随时可以退出还原。
 
-## 下载
+当前版本 **1.8.0**（Windows 10/11 x64）。
 
-- `Lume-1.8.0-win-x64.zip`（Windows x64 便携包，约 35 MB）
-- 校验值见 Release 中的 `SHA256SUMS.txt`
+## 功能
 
-便携包不含 `wallpaper-runtime`（mpv）与在线音乐运行时；需要动态壁纸/在线音乐时，从已安装的 Lume 目录复制对应文件夹。
+### 桌面组件
+
+| 组件 | 说明 |
+|---|---|
+| 时钟 | 数字时钟，可换字体与配色 |
+| 日历 | 月历 + 农历，支持翻月 |
+| 黄历（Almanac） | 农历日期、宜忌 |
+| 天气 | 实时天气与逐小时预报，自动定位城市 |
+| 性能监控 | CPU / 内存 / GPU 占用与网速，环形与条形两种样式 |
+| 音频频谱 | 跟随系统声音的实时频谱 |
+| 今日待办 | 今天要做的事，支持勾选 |
+| 番茄钟 / 倒计时 | 专注计时与倒计时 |
+| 纪念日（Moments） | 倒数日与纪念日提醒 |
+
+组件都可以单独开关、拖动位置、调整大小与透明材质。
+
+### 壁纸
+
+- 静态图片壁纸，按屏幕比例裁切
+- 动态壁纸（视频 / WebM，走 `wallpaper-runtime` 里的 mpv）
+- 在线壁纸库，可下载后设为壁纸
+- 多显示器分别设置
+
+### 任务栏美化
+
+- **任务栏透明**：把系统任务栏背景换成透明/毛玻璃（由内置任务栏内核注入 XAML 实现）
+- **自动隐藏**：支持「完全隐藏」——任务栏平时收起，鼠标碰到屏幕最底边才出现
+- **掉线保护**：内核反复掉线时自动退回原生任务栏并持久化关闭，不会把任务栏卡成点不动
+- 启动项（Win 键面板）与控制中心入口
+
+### Dock 与启动台
+
+- 贴屏幕底边或左右边缘，居中/靠左/靠右
+- 鼠标悬停时的放大涟漪动画、运行指示点
+- 固定应用、拖动排序、拖入文件固定、拖到回收站移除
+- 启动台（Launchpad）：全屏应用网格，支持分页与集合
+
+### 灵动岛与控制中心
+
+- 顶部灵动岛：通知、音乐、计时器等状态胶囊
+- 控制中心：音量、亮度、媒体、快捷开关
+
+### 音乐
+
+- 内置播放器：本地音乐库、播放列表、封面与歌词
+- 桌面歌词与桌面音乐控件
+- 在线音乐运行时（`music-runtime`，需额外下载）
+
+### 系统集成
+
+- 桌面图标收纳（把桌面图标收进盒子）
+- 最小化动画（窗口最小化时飞向 Dock 图标）
+- Liquid Glass 材质（D3D11 玻璃模糊）
+- 高 DPI 适配、多显示器、窗口层级跟随（全屏游戏时自动避让）
+- 开机自启、托盘常驻、自动更新检查
+
+## 本次更新：1.8.0
+
+- **任务栏透明与自动隐藏可以同时使用**
+  之前两个功能一起开时，鼠标移到底边任务栏不弹出：透明由内核注入 XAML 实现，自动隐藏由 Windows 管理，两者在同一个任务栏窗口上抢状态。现在隐藏改由外壳接管——任务栏窗口保留（分层透明 + alpha 0），不再 `SW_HIDE`，内核不会因为窗口消失而掉线；光标进入屏幕最底 5px 唤出，离开即收起。
+- **Dock 与任务栏互不遮挡**
+  任务栏隐藏时 Dock 贴屏幕底边；任务栏真正显示出来时（原生模式或被唤出），Dock 自动让到工作区底边避让，避免点击落到任务栏上。
+- **修复 Steam 等程序点 Dock 图标打不开**
+  还原最小化窗口改走 `WM_SYSCOMMAND/SC_RESTORE` 并等待重试——被最小化钩子寄存到屏幕外（-32000）的窗口对外部 `ShowWindow(SW_RESTORE)` 没有反应。另外 `steamwebhelper.exe` 这类界面子进程按父进程链归到 `steam.exe`，Dock 能正确识别运行状态。
+- **任务栏掉线保护**
+  5 分钟内连续 3 次掉线、或内核 30 秒未就绪，自动退回原生任务栏并持久化，日志分类 `taskbar-flap`。
+
+<details>
+<summary>更早版本</summary>
+
+- **1.1.7**：修复任务栏点击无响应；新增掉线看门狗与 `taskbar-flap` 日志。
+
+</details>
+
+## 下载与安装
+
+1. 到 [Releases](https://github.com/hl243163-rgb/Lumedesktop/releases/latest) 下载 `Lume-1.8.0-win-x64.zip`
+2. 解压到任意目录（**不要解压到 Program Files**，程序会把配置写在自身目录旁的 `Data`）
+3. 运行 `Lume\LumeLauncher.exe`
+
+校验值见 Release 里的 `SHA256SUMS.txt`。
+
+> 便携包不含 `wallpaper-runtime`（mpv）与 `music-runtime`（在线音乐）。需要动态壁纸或在线音乐时，从已安装的 Lume 目录把这两个文件夹复制到解压目录即可。
+
+## 使用要点
+
+**任务栏透明 + 自动隐藏**
+
+Lume 设置 → 任务栏美化：
+
+- 任务栏透明化：开
+- 自动隐藏任务栏：开
+- 隐藏行为：选「完全隐藏」（这是外壳接管的隐藏方式，也是透明与隐藏能共存的关键）
+
+之后鼠标碰屏幕最底边约 5px 会把任务栏叫出来，移开自动收起。
+
+**Dock 贴底**
+
+Dock 设置 → 位置：贴底、居中。任务栏隐藏时 Dock 就在屏幕最下方；任务栏被唤出时 Dock 会自动上移一格避让，两边都能点。
+
+**想让某个最小化的窗口回来**
+
+点 Dock 上对应的图标；被最小化动画寄存到屏幕外的窗口会通过 `SC_RESTORE` 正常还原。
 
 ## 构建
 
-Windows 10/11 x64，VS 2022 Build Tools（MSVC 14.44）+ Windows SDK 10.0.26100 + CMake + Ninja。
+Windows 10/11 x64，VS 2022 生成工具（MSVC 14.44）+ Windows SDK 10.0.26100 + CMake + Ninja：
 
 ```bat
+chcp 65001
 cd native-rebuild
 cmake --preset windows-release
 cmake --build --preset windows-release
 ```
 
-产物在 `build-artifacts/native-rebuild/release/`。详见 [BUILDING.md](BUILDING.md)。
+产物在 `build-artifacts/native-rebuild/release/`。首次配置时 CMake 会从 nuget.org 下载固定版本的 WebView2 SDK（1.0.2903.40，带 SHA-256 校验），离线环境的手动放置方法见 [BUILDING.md](BUILDING.md)。
 
-## 目录
+## 目录结构
 
-| 入口 | 内容 |
+| 路径 | 内容 |
 |---|---|
-| `native-rebuild/` | 客户端源码、资源、测试与构建脚本 |
-| `showcase/` | 演示素材 |
+| `native-rebuild/` | 客户端源码（`apps/shell` 外壳、`platform/windows` 平台层、`core` 业务逻辑、`ui` 界面资源） |
+| `native-rebuild/core/taskbar` | 任务栏状态、隐藏/透明控制 |
+| `native-rebuild/platform/windows/dock` | Dock、启动台、最小化动画目标 |
+| `native-rebuild/platform/windows/taskbar` | 任务栏内核通信、光效与隐藏实现 |
+| `showcase/` | 演示素材（概览图、动效 GIF） |
 | `BUILDING.md` | 构建与测试说明 |
-| `SOURCE-REVISION.txt` | 本仓库版本与提交信息 |
+| `THIRD-PARTY.md` | 第三方组件清单 |
+| `SOURCE-REVISION.txt` | 本仓库版本与上游对应关系 |
+
+## 数据与卸载
+
+- 配置与日志：`%LOCALAPPDATA%\Lume\`（`taskbar-state.json`、`dock-preferences.json`、`Diagnostics\lume.log` 等）
+- 便携包：直接删除解压目录；安装版用自带卸载程序
+- 退出前建议在设置里把「任务栏透明」「自动隐藏」关掉，避免残留隐藏状态
+
+## 常见问题
+
+**任务栏点了没反应？**
+先看 `%LOCALAPPDATA%\Lume\Diagnostics\lume.log` 里有没有 `taskbar-flap: fallback=native`——那是掉线保护把透明关掉了，任务栏已回到原生状态。想重新开启：设置里重新打开任务栏美化。
+
+**透明开了但任务栏不出现/不收起？**
+隐藏行为要选「完全隐藏」；选「自动隐藏」会交给 Windows 管理，和透明内核会抢状态。
+
+**点 Dock 图标没反应？**
+1.8.0 已修复 Steam 这类界面跑在子进程里的程序；如果还有别的程序这样，看日志里是否出现 `activate name=... result=launch`，可以把程序名反馈上来。
+
+**全屏游戏里 Dock 会挡画面吗？**
+不会。全屏窗口激活时 Dock 与组件会自动避让。
+
+**更新检查提示有新版本？**
+自动更新指向本仓库的 Releases；如需关闭，在设置里关掉更新提示。
 
 ## 许可
 
-AGPL-3.0（见 [LICENSE](LICENSE)）。基于 Lume 开源项目（AGPL-3.0）继续开发。
+[AGPL-3.0](LICENSE)。本项目基于 [HloongDev/Lumedesktop](https://github.com/HloongDev/Lumedesktop)（AGPL-3.0）继续开发，界面与内核的第三方组件见 [THIRD-PARTY.md](THIRD-PARTY.md)。
