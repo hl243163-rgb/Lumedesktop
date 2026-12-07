@@ -16,9 +16,9 @@ BEGIN
   BEGIN
    VALUE "CompanyName", "Lume"
    VALUE "FileDescription", "Lume"
-   VALUE "FileVersion", "1.8.0"
+   VALUE "FileVersion", "1.8.1"
    VALUE "ProductName", "Lume"
-   VALUE "ProductVersion", "1.8.0"
+   VALUE "ProductVersion", "1.8.1"
   END
  END
  BLOCK "VarFileInfo"
