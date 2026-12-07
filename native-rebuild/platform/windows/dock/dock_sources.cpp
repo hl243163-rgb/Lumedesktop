@@ -408,9 +408,13 @@ bool BringForward(HWND window, bool animateActivation) {
         // 始终先走标题栏那条路（WM_SYSCOMMAND/SC_RESTORE）：程序自己处理还原，
         // 例如 Steam 这类被最小化钩子寄存到屏幕外的窗口，外部 ShowWindow(SW_RESTORE)
         // 会被忽略、窗口一直停在 -32000 —— 表现就是"点 Dock 图标打不开"。
-        SendMessageTimeoutW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0, SMTO_ABORTIFHUNG, 250, nullptr);
-        if (!IsIconic(hwnd)) return;
-        ShowWindow(hwnd, SW_RESTORE);
+        // Steam 的界面线程经常忙，SMTO_ABORTIFHUNG 会在它处理前放弃；这里等足时间
+        // （SMTO_NORMAL）并重试一次，最后才退回 ShowWindow。
+        for (int attempt = 0; attempt < 2 && IsIconic(hwnd); ++attempt) {
+            SendMessageTimeoutW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0, SMTO_NORMAL, 1200, nullptr);
+            if (!IsIconic(hwnd)) return;
+            ShowWindow(hwnd, SW_RESTORE);
+        }
     };
     restore(window);
     if (target != window) restore(target);

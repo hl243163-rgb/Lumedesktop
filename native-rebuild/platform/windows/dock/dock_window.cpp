@@ -28,6 +28,19 @@ namespace lume::platform::windows {
 namespace {
 constexpr const wchar_t* IconClass = lume::window_ids::DockIconsClass;
 constexpr const wchar_t* BarClass = lume::window_ids::DockBarClass;
+constexpr UINT_PTR TaskbarWatchTimer = 0xD0C4;
+
+// 系统任务栏此刻是不是真的露出来了。Lume 的隐藏态 = 窗口保留 + 分层透明 + alpha 0；
+// 没有这组标记就说明它正显示在屏幕上（原生或已被唤出）。
+bool TaskbarRevealed() {
+    const HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+    if (!tray || !IsWindowVisible(tray)) return false;
+    const LONG_PTR style = GetWindowLongPtrW(tray, GWL_EXSTYLE);
+    if (!(style & (WS_EX_LAYERED | WS_EX_TRANSPARENT))) return true;
+    COLORREF key = 0; BYTE alpha = 255; DWORD flags = 0;
+    if (!GetLayeredWindowAttributes(tray, &key, &alpha, &flags)) return true;
+    return !((flags & LWA_ALPHA) && alpha == 0);
+}
 constexpr wchar_t GhostClass[] = L"LumeNativeDockDragIcon", PreviewClass[] = L"LumeNativeDockPreview";
 constexpr UINT_PTR PreviewTimer = 0x7c3;
 constexpr UINT PreviewHoverDelayMs = 500;
@@ -279,6 +292,7 @@ struct DockWindow::Impl {
     WidgetBitmap iconBitmap, barBitmap;
     LayeredSurface iconSurface, barSurface;
     WidgetMaterialRuntime material;
+    bool taskbarRevealed = false;  // 上一拍系统任务栏是否显示着（用于避让）
     LumeMaterialParameters lastMaterial{};
     FrameClock clock;
     DockDesktopLayer desktopLayer;
@@ -336,6 +350,8 @@ struct DockWindow::Impl {
                           [this](const std::vector<std::string>& paths, POINT point) { return DropPaths(paths, point); },
                            true))  // 回收站, 此电脑 and other shell locations can be pinned too.
             SetPropW(icons, lume::window_ids::FileDropProp, reinterpret_cast<HANDLE>(1));
+        // 任务栏显示/隐藏会改变 Dock 的落位（避让 ↔ 贴底），用轮询状态来触发重排。
+        SetTimer(icons, TaskbarWatchTimer, 150, nullptr);
         return true;
     }
     // Only the dragged section participates in insertion. Indices always refer
@@ -496,9 +512,14 @@ struct DockWindow::Impl {
             overlayOrigin = {std::min(info.rcWork.left + offset, std::max(info.rcWork.left, info.rcWork.right - height)) - flippedDepth, along};
             break;
         case dock::Edge::Right: overlayOrigin = {std::max(info.rcWork.left, info.rcWork.right - height - offset), along}; break;
-        // 贴底：任务栏由 Lume 全隐藏 + 光标唤醒，工作区仍会为它预留高度，
-        // 这里直接以屏幕底边为基准，让 Dock 真正落到最下方。
-        default: overlayOrigin = {along, std::max(info.rcMonitor.top, info.rcMonitor.bottom - height - offset)}; break;
+        // 贴底：任务栏由 Lume 全隐藏时，工作区仍为它预留高度，所以以屏幕底边为基准；
+        // 一旦任务栏真的显示出来（原生模式或唤出），把 Dock 抬到工作区底边避让，
+        // 否则会被任务栏盖住、点击也落到任务栏上。
+        default: {
+            const int bottom = TaskbarRevealed() ? info.rcWork.bottom : info.rcMonitor.bottom;
+            overlayOrigin = {along, std::max(info.rcMonitor.top, bottom - height - offset)};
+            break;
+        }
         }
         // The bar's content is constant (a near-transparent fill under the glass):
         // render it once at the widest size and show a slice of it each frame.
@@ -1512,6 +1533,14 @@ struct DockWindow::Impl {
         }
         switch (message) {
         case WM_TIMER:
+            if (w == TaskbarWatchTimer && self->visible) {
+                const bool revealed = TaskbarRevealed();
+                if (revealed != self->taskbarRevealed) {
+                    self->taskbarRevealed = revealed;
+                    if (self->Position() && self->Paint()) self->RestackVisible();
+                }
+                return 0;
+            }
             if (w == PreviewTimer) {
                 KillTimer(hwnd, PreviewTimer);
                 const auto index = std::exchange(self->pendingPreview, None);

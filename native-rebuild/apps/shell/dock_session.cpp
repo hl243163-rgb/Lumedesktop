@@ -972,7 +972,7 @@ struct DockSession::Impl {
             const auto target = !item.runningProgram.empty() ? item.runningProgram :
                 item.orderIndex < targets.size() ? targets[item.orderIndex] : item.path;
             ActiveDock().RecordAppClick(index, target);
-            if (!dock_sources::ActivateProgram(target,prefs.animation)) {
+            if (!dock_sources::ActivateProgram(target, prefs.animation)) {
                 if (dock_sources::IsWindowsSettings(target)) OpenOrganizerTarget(L"ms-settings:");
                 else OpenOrganizerTarget(OrganizerWide(item.path));
             }
