@@ -1,4 +1,4 @@
-#include "core/weather/weather_location.h"
+﻿#include "core/weather/weather_location.h"
 #include "vendor/nlohmann/json.hpp"
 #include <algorithm>
 #include <charconv>
@@ -109,7 +109,7 @@ std::string Upper(std::string text) {
 Json Request(const HttpTransport& transport, std::string url, const Cancellation& cancel, bool direct = false) {
     Check(cancel);
     HttpRequest request{std::move(url),
-        {{"Accept", "application/json"}, {"User-Agent", "Lume/1.1.7 (desktop weather)"}},
+        {{"Accept", "application/json"}, {"User-Agent", "Lume/1.8.0 (desktop weather)"}},
         direct ? 4000u : 6000u, LocationMaxBytes};
     request.direct = direct;
     auto reply = transport(request, cancel);

@@ -1,4 +1,4 @@
-#include "lume_resource.h"
+﻿#include "lume_resource.h"
 IDI_LUME_APP ICON "../../packaging/lume.ico"
 
 1 VERSIONINFO
@@ -16,9 +16,9 @@ BEGIN
   BEGIN
    VALUE "CompanyName", "Lume"
    VALUE "FileDescription", "Lume"
-   VALUE "FileVersion", "1.1.7"
+   VALUE "FileVersion", "1.8.0"
    VALUE "ProductName", "Lume"
-   VALUE "ProductVersion", "1.1.7"
+   VALUE "ProductVersion", "1.8.0"
   END
  END
  BLOCK "VarFileInfo"
