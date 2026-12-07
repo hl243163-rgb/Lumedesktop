@@ -232,7 +232,12 @@ struct TaskbarRuntime::Impl {
             // 与其一直重试，不如退回系统原生任务栏：点击立刻恢复，代价只是少一层美化。
             if (state.preferences.enabled) {
                 const auto nowTick = GetTickCount64();
-                if (lastCoreRunning && !state.running) {
+                // Discover / ReadVisibility 只是这一拍没枚举到任务栏窗口（Explorer 重建
+                // 任务栏、切全屏、桌面切换的瞬间都会这样），下一拍就回来了。把它当成掉线
+                // 会把正常使用误判成内核崩溃，三次就永久关掉透明与自动隐藏。
+                const bool transient = state.error == taskbar::Error::Discover ||
+                                       state.error == taskbar::Error::ReadVisibility;
+                if (lastCoreRunning && !state.running && !transient) {
                     if (!flapWindowStart || nowTick - flapWindowStart > 300000) {
                         flapWindowStart = nowTick; flapCount = 0;
                     }
