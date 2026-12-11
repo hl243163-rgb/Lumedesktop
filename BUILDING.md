@@ -39,7 +39,7 @@ cmake --build --preset windows-release
 
 产物在 `build-artifacts/native-rebuild/release/`（与 `native-rebuild/` 同级）。主要文件：
 
-- `LumeShell.exe`：主程序；`LumeLauncher.exe`：启动器
+- `LumeShell.exe`：主程序；`LumeLauncher.exe`：启动器——只把启动转交给同目录的 `LumeShell.exe`，`--dry-run` 可只校验目标是否存在而不启动
 - `LumeMusicHost.exe`、`LumeIconHost.exe`、`LumeMinimizeHost*.exe`：辅助进程
 - `LumeGlass.dll`：材质；`lume-mpv-stream.dll`：mpv 插件
 - `ui/`：界面网页资源；`taskbar-runtime/`：任务栏核心

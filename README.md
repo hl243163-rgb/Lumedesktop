@@ -103,8 +103,10 @@ Lume 是一个 Windows 桌面美化客户端：原生 Win32 + WebView2 界面，
 ## 下载与安装
 
 1. 到 [Releases](https://github.com/hl243163-rgb/Lumedesktop/releases/latest) 下载 `Lume-1.8.1-win-x64.zip`
-2. 解压到任意目录（**不要解压到 Program Files**，程序会把配置写在自身目录旁的 `Data`）
-3. 运行 `Lume\LumeLauncher.exe`
+2. 解压到任意目录（路径带空格也可以）
+3. 运行 `Lume\LumeLauncher.exe`（它只做一件事：把启动转交给同目录的 `LumeShell.exe`，等价于直接运行 `LumeShell.exe`）
+
+配置与日志**不在程序目录**，而在 `%LOCALAPPDATA%\Lume\`，详见「[数据与卸载](#数据与卸载)」。
 
 校验值见 Release 里的 `SHA256SUMS.txt`。
 
@@ -172,6 +174,14 @@ cmake --build --preset windows-release
 
 **点 Dock 图标没反应？**
 1.8.0 已修复 Steam 这类界面跑在子进程里的程序；如果还有别的程序这样，看日志里是否出现 `activate name=... result=launch`，可以把程序名反馈上来。
+
+**双击 LumeLauncher.exe 没反应？**
+
+正常情况下它把启动交给同目录的 `LumeShell.exe` 后自己就退出了，所以任务管理器里看不到它——这是预期行为，不是启动失败。如果窗口没起来：
+
+1. 直接双击同一目录的 `LumeShell.exe`；
+2. 看 `%LOCALAPPDATA%\Lume\Diagnostics\lume-launcher.log`：成功会有一行 `forwarded: ...`，失败会写明 `missing ...`（包不完整）或 `CreateProcess error=...`；
+3. 只想确认启动器能否找到主程序，在命令行跑 `LumeLauncher.exe --dry-run`，退出码 0 就是找到了。
 
 **全屏游戏里 Dock 会挡画面吗？**
 不会。全屏窗口激活时 Dock 与组件会自动避让。
