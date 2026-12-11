@@ -160,7 +160,7 @@ cmake --build --preset windows-release
 
 ## 数据与卸载
 
-- 配置与日志：`%LOCALAPPDATA%\Lume\`（`taskbar-state.json`、`dock-preferences.json`、`Diagnostics\lume.log` 等）
+- 配置与日志：`%LOCALAPPDATA%\Lume\`（`taskbar-state.json`、`dock-preferences.json`、`Diagnostics\lume.log`；启动器的 `Diagnostics\lume-launcher.log` 记录它把启动转交给了哪个进程）
 - 便携包：直接删除解压目录；安装版用自带卸载程序
 - 退出前建议在设置里把「任务栏透明」「自动隐藏」关掉，避免残留隐藏状态
 
