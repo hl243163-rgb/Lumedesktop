@@ -215,8 +215,16 @@ taskbar::RestoreResult WindowsTaskbarPort::RestoreVisibility(const taskbar::Visi
     // A transient query/access failure is not proof that the original taskbar
     // vanished. Keep its visibility journal until identity can be checked.
     if (!Identity(window, current)) return taskbar::RestoreResult::Failed;
-    if (!taskbar::SameTarget(original, current)) return taskbar::RestoreResult::Gone;
-    return taskbar_visibility::Restore(window, original)
+    // HWND 复用或 explorer 重启都会让身份 tuple 对不上，但窗口只要还是
+    // 任务栏窗口，就必须把样式还原。以前这里直接报 Gone、顺手删掉隐藏
+    // 记录，任务栏就被永久留在 alpha=0：既点不到，也唤不出来。
+    taskbar::Visibility target = original;
+    if (!taskbar::SameTarget(original, current)) {
+        target.window = current.window;
+        target.process = current.process;
+        target.processCreated = current.processCreated;
+    }
+    return taskbar_visibility::Restore(window, target)
         ? taskbar::RestoreResult::Restored : taskbar::RestoreResult::Failed;
 }
 void WindowsTaskbarPort::RepairHidden() {

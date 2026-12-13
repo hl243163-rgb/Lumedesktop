@@ -11,6 +11,9 @@
 namespace lume::platform::windows {
 namespace {
 constexpr ULONGLONG ClassicMaintainMs = 100;
+// 全隐藏模式下边缘唤醒的采样节拍。这条链路不依赖透明内核，
+// 内核失败/退避时也必须继续跑，否则任务栏会永久唤不出来。
+constexpr DWORD EdgePollMs = 60;
 bool TrayInteractionActive() {
     const auto foreground = GetForegroundWindow();
     wchar_t name[96]{};
@@ -31,7 +34,7 @@ CursorZone CursorZoneNearTaskbar() {
     if (!GetMonitorInfoW(monitor, &info)) return zone;
     const RECT& area = info.rcMonitor;
     if (point.x < area.left || point.x >= area.right) return zone;
-    constexpr int trigger = 5;   // 屏幕最底部 5px 才算"要叫出任务栏"
+    constexpr int trigger = 8;   // 屏幕最底部 8px 才算"要叫出任务栏"
     constexpr int bar = 96;      // 任务栏高度（150% DPI 下约 72）+ 余量
     zone.edge = point.y >= area.bottom - trigger && point.y <= area.bottom + 8;
     zone.overBar = point.y >= area.bottom - bar && point.y <= area.bottom + 8;
@@ -145,11 +148,12 @@ struct TaskbarRuntime::Impl {
         bool settle = false;
         bool edgeReveal = false;
         bool edgeLatched = false;
+        bool edgeMode = false;
         for (;;) {
             // 全隐藏 + 自动隐藏：由光标位置决定是否显示任务栏
             {
                 const auto edgePrefs = controller->Snapshot().preferences;
-                const bool edgeMode = edgePrefs.enabled && edgePrefs.autoHideTaskbar &&
+                edgeMode = edgePrefs.enabled && edgePrefs.autoHideTaskbar &&
                     edgePrefs.hideBehavior == taskbar::HideBehavior::FullyHidden;
                 if (edgeMode) {
                     const auto zone = CursorZoneNearTaskbar();
@@ -227,6 +231,19 @@ struct TaskbarRuntime::Impl {
             if ((!state.active || watchFailed) && !state.pendingRecovery) {
                 watch.Stop(); CloseEvent(); Publish(true, watchError); return;
             }
+            // 透明内核与其它任务栏工具（TranslucentTB 等）冲突时，用户要的
+            // "完全隐藏"根本不需要内核。立即降级为只隐藏不透明，别等到 30 秒
+            // 看门狗把整套美化关掉——那样任务栏会从"能唤出"变成"唤不出"。
+            if (state.preferences.enabled && state.preferences.transparentTaskbar &&
+                state.error == taskbar::Error::Conflict) {
+                auto degraded = state.preferences;
+                degraded.transparentTaskbar = false;
+                diag::Log("taskbar-flap", "fallback=hide-only reason=conflict");
+                controller->Apply(degraded);
+                flapWindowStart = 0; notRunningSince = 0; flapCount = 0;
+                settle = false;
+                continue;
+            }
             // 任务栏核心看门狗。LumeTaskbarCore 接管任务栏期间，一旦它在重连窗口里
             // 半启动，任务栏按钮的点击就送不到目标窗口（只能 Win+Tab 恢复）。
             // 与其一直重试，不如退回系统原生任务栏：点击立刻恢复，代价只是少一层美化。
@@ -251,10 +268,11 @@ struct TaskbarRuntime::Impl {
                 const bool stuck = notRunningSince && nowTick - notRunningSince > 30000;
                 if (flapCount >= 3 || stuck) {
                     auto fallback = state.preferences;
-                    fallback.enabled = false;
+                    // 只放弃透明与内核，保留 enabled/autoHideTaskbar：完全隐藏
+                    // 与边缘唤醒是外壳自己维护的，一起关掉会让任务栏从"隐藏"
+                    // 变成"既看不见也唤不出"。
                     fallback.transparentTaskbar = false;
-                    fallback.autoHideTaskbar = false;
-                    diag::Log("taskbar-flap", "fallback=native flaps=" + std::to_string(flapCount) +
+                    diag::Log("taskbar-flap", "fallback=hide-only flaps=" + std::to_string(flapCount) +
                         " stuck=" + std::to_string(stuck ? 1 : 0));
                     controller->Apply(fallback);
                     flapWindowStart = 0; notRunningSince = 0; flapCount = 0;
@@ -298,6 +316,14 @@ struct TaskbarRuntime::Impl {
             if (reveal) {
                 const auto checkAt = GetTickCount64() + 100;
                 if (!due || due > checkAt) due = checkAt;
+            }
+            // 全隐藏模式下，边缘唤醒是任务栏唯一的入口：即使 Tick 失败
+            // （内核冲突、载荷缺失）或 worker 已进入退避，也必须按固定节拍
+            // 采样光标。否则 MsgWaitForMultipleObjectsEx 会按 INFINITE 睡死，
+            // 用户把鼠标压到屏幕底边也永远唤不出任务栏。
+            if (edgeMode) {
+                const auto pollAt = GetTickCount64() + EdgePollMs;
+                if (!due || due > pollAt) due = pollAt;
             }
             while (!repeat) {
                 HANDLE handles[2]{requestEvent, nullptr}; DWORD count = 1;
