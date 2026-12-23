@@ -67,7 +67,8 @@ void Transfer() {
     Server server(Response(u8"真实UTF-8正文", "Expires: Thu, 17 Sep 2026 04:00:00 GMT\r\n"
         "Last-Modified: Thu, 17 Sep 2026 01:00:00 GMT\r\n"));
     HttpRequest request; request.url = server.Url();
-    request.headers = {{"If-Modified-Since", "Thu, 17 Sep 2026 01:00:00 GMT"}};
+    request.headers = {{"If-Modified-Since", "Thu, 17 Sep 2026 01:00:00 GMT"},
+                       {"User-Agent", "Lume/1.8.3 (test weather)"}};
     Cancellation cancel;
     const auto result = WeatherHttp(true).Get(request, cancel);
     Expect(result.status == 200 && result.body == u8"真实UTF-8正文" &&
@@ -77,6 +78,11 @@ void Transfer() {
     server.Join();
     Expect(server.request_.find("If-Modified-Since: Thu, 17 Sep 2026 01:00:00 GMT") != std::string::npos,
         "conditional cache header reaches actual socket");
+    const auto firstUa = server.request_.find("User-Agent:");
+    Expect(firstUa != std::string::npos &&
+        server.request_.find("User-Agent:", firstUa + 1) == std::string::npos &&
+        server.request_.find("User-Agent: Lume/1.8.3 (test weather)") != std::string::npos,
+        "caller User-Agent replaces default session User-Agent without duplicates");
 }
 void BoundedAndChunked() {
     Cancellation cancel;

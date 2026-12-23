@@ -43,6 +43,7 @@ public:
     void SetAutoHideDemand(bool value) { autoHideDemand_ = value; }
     bool AutoHideDemand() const { return autoHideDemand_; }
     void SetTrayReveal(bool value) { trayReveal_ = value; }
+    bool TrayReveal() const { return trayReveal_; }
     bool Tick();
     // Read back/maintain hiding while a transparency failure is paused. Never
     // launches, stops or resets a core, and preserves the transparency error.

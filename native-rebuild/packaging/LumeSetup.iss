@@ -5,7 +5,7 @@
 #error OutputDir must be supplied by package-original-pages.ps1
 #endif
 #ifndef OutputBaseFilename
-#define OutputBaseFilename "LumeSetup-1.1.7"
+#define OutputBaseFilename "LumeSetup-1.8.3"
 #endif
 #ifndef IconFile
 #error IconFile must be supplied by package-original-pages.ps1
@@ -38,11 +38,11 @@ SignToolRetryCount=1
 #endif
 AppId={{8B29B016-65A4-4F35-8F0A-F6D7B9C10101}
 AppName=Lume
-AppVersion=1.1.7
+AppVersion=1.8.3
 AppPublisher=Lume
-AppPublisherURL=https://lumedesktop.com/
-AppSupportURL=https://lumedesktop.com/
-AppUpdatesURL=https://lumedesktop.com/
+AppPublisherURL=https://github.com/hl243163-rgb/Lumedesktop
+AppSupportURL=https://github.com/hl243163-rgb/Lumedesktop/issues
+AppUpdatesURL=https://github.com/hl243163-rgb/Lumedesktop/releases
 DefaultDirName=D:\lume
 UsePreviousAppDir=yes
 UsePreviousTasks=yes
@@ -74,11 +74,11 @@ CloseApplications=no
 RestartApplications=no
 LanguageDetectionMethod=uilanguage
 ShowLanguageDialog=yes
-VersionInfoVersion=1.1.7
+VersionInfoVersion=1.8.3
 VersionInfoCompany=Lume
 VersionInfoDescription=Lume Setup
 VersionInfoProductName=Lume
-VersionInfoProductVersion=1.1.7
+VersionInfoProductVersion=1.8.3
 
 [Languages]
 Name: "chinesesimp"; MessagesFile: "{#SourcePath}\installer-languages\ChineseSimplified.isl"
@@ -130,6 +130,11 @@ Source: "{#SourceDir}\wallpaper-runtime\VALIDATION-ONLY.txt"; DestDir: "{app}\wa
 #endif
 Source: "{#SourceDir}\taskbar-runtime\*"; DestDir: "{app}\taskbar-runtime"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SourceDir}\AcceptanceNotes.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\THIRD-PARTY.md"; DestDir: "{app}"; Flags: ignoreversion
+#if FileExists(SourceDir + "\SOURCE-REVISION.txt")
+Source: "{#SourceDir}\SOURCE-REVISION.txt"; DestDir: "{app}"; Flags: ignoreversion
+#endif
 #if FileExists(SourceDir + "\WidgetUI-LICENSE.txt")
 Source: "{#SourceDir}\WidgetUI-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\WidgetUI-SOURCES.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -294,6 +299,52 @@ begin
   end;
 end;
 
+function FindWindowExW(hwndParent, hwndChildAfter: HWND; lpszClass, lpszWindow: String): HWND;
+  external 'FindWindowExW@user32.dll stdcall';
+function GetPropW(hWnd: HWND; lpString: String): THandle;
+  external 'GetPropW@user32.dll stdcall';
+function RemovePropW(hWnd: HWND; lpString: String): THandle;
+  external 'RemovePropW@user32.dll stdcall';
+function GetWindowLongW(hWnd: HWND; nIndex: Integer): LongInt;
+  external 'GetWindowLongW@user32.dll stdcall';
+function SetWindowLongW(hWnd: HWND; nIndex: Integer; dwNewLong: LongInt): LongInt;
+  external 'SetWindowLongW@user32.dll stdcall';
+function ShowWindowAsync(hWnd: HWND; nCmdShow: Integer): BOOL;
+  external 'ShowWindowAsync@user32.dll stdcall';
+function RedrawWindow(hWnd: HWND; lprcUpdate: LongInt; hrgnUpdate: THandle; flags: UINT): BOOL;
+  external 'RedrawWindow@user32.dll stdcall';
+
+procedure RestoreTaskbarClass(const ClassName: String);
+var
+  Tray: HWND;
+  Style: LongInt;
+  Mask: LongInt;
+begin
+  Mask := $00080000 or $00000020; { WS_EX_LAYERED | WS_EX_TRANSPARENT }
+  Tray := FindWindowExW(0, 0, ClassName, '');
+  while Tray <> 0 do
+  begin
+    if GetPropW(Tray, 'Lume.Taskbar.FullyHidden.v1') <> 0 then
+    begin
+      Style := GetWindowLongW(Tray, -20); { GWL_EXSTYLE }
+      SetWindowLongW(Tray, -20, Style and (not Mask));
+      RemovePropW(Tray, 'Lume.Taskbar.FullyHidden.v1');
+      ShowWindowAsync(Tray, 8); { SW_SHOWNA }
+      RedrawWindow(Tray, 0, 0, $0001 or $0080 or $0400); { RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME }
+      Log('Restored hidden taskbar window: ' + ClassName);
+    end;
+    Tray := FindWindowExW(0, Tray, ClassName, '');
+  end;
+end;
+
+procedure RepairHiddenTaskbarsOnUninstall;
+begin
+  { Ensure uninstalling after a crash or forced kill never leaves Explorer's
+    taskbars stranded with WS_EX_LAYERED | WS_EX_TRANSPARENT + alpha=0. }
+  RestoreTaskbarClass('Shell_TrayWnd');
+  RestoreTaskbarClass('Shell_SecondaryTrayWnd');
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   RunCommand: String;
@@ -301,6 +352,7 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
+    RepairHiddenTaskbarsOnUninstall;
     { Remove only the current user's identity with this exact external location.
       The script preserves registrations belonging to other installs/users. }
     if FileExists(ExpandConstant('{app}\notification-identity\Remove-NotificationIdentity.ps1')) then

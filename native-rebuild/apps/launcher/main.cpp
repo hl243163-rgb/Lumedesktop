@@ -1,6 +1,10 @@
 #include <windows.h>
+#include <objbase.h>
+#include <shellapi.h>
+#include <shlobj.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -62,17 +66,62 @@ std::wstring LocalTimeStamp() {
         L" " + PadTwo(now.wHour) + L":" + PadTwo(now.wMinute) + L":" + PadTwo(now.wSecond) + L" ";
 }
 
+#if !defined(LUME_NATIVE_TESTING)
 std::wstring LauncherLogPath() {
-    wchar_t local[MAX_PATH]{};
-    const DWORD length =
-        GetEnvironmentVariableW(L"LOCALAPPDATA", local, static_cast<DWORD>(MAX_PATH));
-    if (length == 0 || length >= static_cast<DWORD>(MAX_PATH)) return {};
-    std::wstring root(local, length);
+    PWSTR known = nullptr;
+    std::wstring root;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &known)) &&
+        known != nullptr) {
+        root = known;
+    }
+    CoTaskMemFree(known);
+    if (root.empty()) return {};
     root += L"\\Lume";
     CreateDirectoryW(root.c_str(), nullptr);
     root += L"\\Diagnostics";
     CreateDirectoryW(root.c_str(), nullptr);
     return root + L"\\" + kLauncherLogName;
+}
+#endif
+
+std::string WideToUtf8(std::wstring_view wide) {
+    if (wide.empty()) return {};
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+        nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0) return {};
+    std::string utf8(static_cast<std::size_t>(bytes), '\0');
+    if (WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+            utf8.data(), bytes, nullptr, nullptr) != bytes) {
+        return {};
+    }
+    return utf8;
+}
+
+struct ParsedArguments {
+    bool dryRun = false;
+    std::vector<std::wstring> forwarded;
+};
+
+ParsedArguments ParseArguments(const std::vector<std::wstring>& arguments) {
+    ParsedArguments parsed;
+    parsed.forwarded.reserve(arguments.size());
+    bool acceptOwnFlags = true;
+    for (const auto& argument : arguments) {
+        if (acceptOwnFlags) {
+            if (argument == L"--") {
+                acceptOwnFlags = false;
+                continue;
+            }
+            if (IsLauncherOwnFlag(argument)) {
+                parsed.dryRun = true;
+                continue;
+            }
+            // 一旦遇到主程序参数，停止拦截后续所有参数（防止吞掉主程序的 -n / --dry-run）。
+            acceptOwnFlags = false;
+        }
+        parsed.forwarded.push_back(argument);
+    }
+    return parsed;
 }
 
 // 失败时给用户一句能看懂的话；测试构建不弹窗，免得卡住自动验证。
@@ -92,13 +141,7 @@ bool IsLauncherOwnFlag(std::wstring_view value) noexcept {
 }
 
 std::vector<std::wstring> ForwardableArguments(const std::vector<std::wstring>& arguments) {
-    std::vector<std::wstring> forwarded;
-    forwarded.reserve(arguments.size());
-    for (const auto& argument : arguments) {
-        if (IsLauncherOwnFlag(argument)) continue;
-        forwarded.push_back(argument);
-    }
-    return forwarded;
+    return ParseArguments(arguments).forwarded;
 }
 
 std::wstring QuoteArgument(std::wstring_view value) {
@@ -163,26 +206,51 @@ ForwardPlan BuildForwardPlan(std::wstring_view launcherDirectory,
     return plan;
 }
 
-bool AppendLauncherLog(std::wstring_view line) {
-    const std::wstring path = LauncherLogPath();
-    if (path.empty()) return false;
+bool AppendLauncherLogToPath(std::wstring_view pathView, std::wstring_view line,
+                             std::uint64_t maxBytes) {
+    if (pathView.empty()) return false;
+    const std::wstring path(pathView);
+
+    std::wstring entry = LocalTimeStamp();
+    entry.append(line);
+    entry.append(L"\r\n");
+    const std::string utf8 = WideToUtf8(entry);
+    if (utf8.empty()) return false;
+
+    if (maxBytes > 0) {
+        WIN32_FILE_ATTRIBUTE_DATA attrs{};
+        if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attrs) != FALSE) {
+            const std::uint64_t existing =
+                (static_cast<std::uint64_t>(attrs.nFileSizeHigh) << 32) | attrs.nFileSizeLow;
+            if (existing + utf8.size() > maxBytes) {
+                const std::wstring rotated = path + L".1";
+                MoveFileExW(path.c_str(), rotated.c_str(), MOVEFILE_REPLACE_EXISTING);
+            }
+        }
+    }
 
     const HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
 
-    std::wstring entry = LocalTimeStamp();
-    entry.append(line);
-    entry.append(L"\r\n");
-
-    SetFilePointer(file, 0, nullptr, FILE_END);
-    const DWORD bytes = static_cast<DWORD>(entry.size() * sizeof(wchar_t));
+    LARGE_INTEGER zero{};
+    SetFilePointerEx(file, zero, nullptr, FILE_END);
+    const DWORD bytes = static_cast<DWORD>(utf8.size());
     DWORD written = 0;
     const bool ok =
-        WriteFile(file, entry.c_str(), bytes, &written, nullptr) != FALSE && written == bytes;
+        WriteFile(file, utf8.data(), bytes, &written, nullptr) != FALSE && written == bytes;
     if (ok) FlushFileBuffers(file);
     CloseHandle(file);
     return ok;
+}
+
+bool AppendLauncherLog(std::wstring_view line) {
+#if defined(LUME_NATIVE_TESTING)
+    (void)line;
+    return true;
+#else
+    return AppendLauncherLogToPath(LauncherLogPath(), line, kMaxLauncherLogBytes);
+#endif
 }
 
 int LaunchShell(const ForwardPlan& plan) {
@@ -206,14 +274,7 @@ int LaunchShell(const ForwardPlan& plan) {
 }
 
 int Run(std::wstring_view launcherDirectory, const std::vector<std::wstring>& arguments) {
-    bool dryRun = false;
-    for (const auto& argument : arguments) {
-        if (IsLauncherOwnFlag(argument)) {
-            dryRun = true;
-            break;
-        }
-    }
-
+    const ParsedArguments parsed = ParseArguments(arguments);
     const ForwardPlan plan = BuildForwardPlan(launcherDirectory, arguments);
 
     if (plan.status == PlanStatus::LauncherPathUnknown) {
@@ -229,7 +290,7 @@ int Run(std::wstring_view launcherDirectory, const std::vector<std::wstring>& ar
         return kExitShellMissing;
     }
 
-    if (dryRun) {
+    if (parsed.dryRun) {
         // 只报告解析结果：给安装校验和排障用，不产生第二个进程。
         AppendLauncherLog(L"dry-run ok: " + plan.executable);
         const std::wstring debug = L"lume-launcher target=" + plan.executable + L"\n";
@@ -237,6 +298,10 @@ int Run(std::wstring_view launcherDirectory, const std::vector<std::wstring>& ar
         return kExitOk;
     }
 
+#if defined(LUME_NATIVE_TESTING)
+    // 测试构建下不拉起真实 LumeShell.exe，按计划状态返回即可。
+    return kExitOk;
+#else
     const int error = LaunchShell(plan);
     if (error != 0) {
         AppendLauncherLog(L"failed: CreateProcess error=" + std::to_wstring(error));
@@ -247,6 +312,7 @@ int Run(std::wstring_view launcherDirectory, const std::vector<std::wstring>& ar
 
     AppendLauncherLog(L"forwarded: " + plan.commandLine);
     return kExitOk;
+#endif
 }
 
 }  // namespace lume::launcher
@@ -280,7 +346,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 }
 #else
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
-    return RunLauncher(0, nullptr);
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    const int code = RunLauncher(argv ? argc : 0, argv);
+    if (argv) LocalFree(argv);
+    return code;
 }
 #endif
 #endif

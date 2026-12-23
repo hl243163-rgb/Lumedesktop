@@ -114,7 +114,7 @@ public:
         }
     }
     HINTERNET Get() const { return handle_; }
-    DWORD Bytes() const { return bytes_; }
+    DWORD Bytes() const { std::lock_guard<std::mutex> lock(mutex_); return bytes_; }
     std::array<char, 16384> buffer{};
 private:
     static void CALLBACK Callback(HINTERNET, DWORD_PTR context, DWORD status, void*, DWORD length) {
@@ -134,7 +134,7 @@ private:
     HINTERNET handle_ = nullptr;
     bool attached_ = false, closed_ = false, failed_ = false;
     DWORD completed_ = 0, bytes_ = 0;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::condition_variable ready_;
 };
 std::string Header(HINTERNET request, DWORD query) {
@@ -163,16 +163,21 @@ weather::HttpResponse WeatherHttp::Get(const weather::HttpRequest& request, cons
             !request.maxBytes || request.maxBytes > weather::ProviderMaxBytes || request.headers.size() > 16) return {};
         auto url = ParseUrl(request.url, loopback_);
         if (!url) return {};
+        std::wstring userAgent = L"Lume/1.8.3 (Windows desktop weather)";
         std::wstring headers;
         for (const auto& h : request.headers) {
             if (h.first.empty() || h.first.size() > 64 || !Text(h.second) ||
                 !std::all_of(h.first.begin(), h.first.end(), [](unsigned char c) {
                     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-';
                 })) return {};
+            if (_stricmp(h.first.c_str(), "User-Agent") == 0) {
+                if (!h.second.empty()) userAgent = Wide(h.second);
+                continue;
+            }
             headers += Wide(h.first) + L": " + Wide(h.second) + L"\r\n";
         }
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(request.timeoutMs);
-        Handle session(WinHttpOpen(L"Lume/1.8.1 (Windows desktop weather)",
+        Handle session(WinHttpOpen(userAgent.c_str(),
             url->local || request.direct ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC));
         if (!session.value) return {};

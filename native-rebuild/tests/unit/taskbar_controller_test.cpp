@@ -12,12 +12,14 @@ class Files final : public lume::settings::IFileStore {
 public:
     std::map<std::string, std::string> data;
     bool failWrite = false, failRename = false;
+    int saveWrites = 0;
     bool Read(const std::string& path, std::string& out) const override {
         const auto it = data.find(path); if (it == data.end()) return false; out = it->second; return true;
     }
     bool Exists(const std::string& p) const override { return data.count(p) != 0; }
     bool Write(const std::string& p, const std::string& out) override {
         if (failWrite) return false;
+        ++saveWrites;
         data[p] = out; return true;
     }
     bool Rename(const std::string& from, const std::string& to) override {
@@ -31,7 +33,7 @@ public:
     Files* files = nullptr;
     int touches = 0, starts = 0, stops = 0, writes = 0, releases = 0, resetFailures = 0;
     bool autoHide = false, core = false, failRestore = false, failStart = false;
-    bool fullyHidden = false, failHide = false;
+    bool fullyHidden = false, failHide = false, failAutoHide = false;
     std::vector<Visibility> visibility;
     Mode mode = Mode::Classic;
     Error acquireError = Error::None, transparencyAcquireError = Error::None;
@@ -45,7 +47,9 @@ public:
     Error SetAutoHide(bool v) override {
         Record before; Check(files && Decode(files->data.at("taskbar.json"), before) && before.ownsAutoHide,
                              "durable auto-hide recovery precedes system mutation");
-        ++touches; ++writes; autoHide = v; return Error::None;
+        ++touches; ++writes;
+        if (failAutoHide) return Error::ApplyAutoHide;
+        autoHide = v; return Error::None;
     }
     Error ReadVisibility(std::vector<Visibility>& out) override {
         out = visibility; return out.empty() ? Error::Discover : Error::None;
@@ -104,15 +108,18 @@ int main() {
         Controller c(hiddenStore, "taskbar.json", hidden);
         Preferences p; p.enabled = true; p.transparentTaskbar = false; p.autoHideTaskbar = true;
         p.hideBehavior = HideBehavior::FullyHidden;
-        Check(c.Apply(p) && hidden.fullyHidden && hidden.autoHide && c.Journal().hiddenTaskbars.size() == 2,
-              "full hiding applies to primary and secondary taskbars without transparency");
+        Check(c.Apply(p) && hidden.fullyHidden && !hidden.autoHide && c.Journal().hiddenTaskbars.size() == 2,
+              "full hiding applies to primary and secondary taskbars without enabling native auto-hide");
+        const int writesBeforeHover = hiddenFiles.saveWrites;
         c.SetTrayReveal(true);
-        Check(c.Tick()&&!hidden.fullyHidden&&!hidden.autoHide&&c.Journal().preferences==p&&
-              c.Journal().hiddenTaskbars.empty()&&hidden.starts==0,
-              "tray access restores full hiding and auto-hide without changing preferences or starting transparency");
+        Check(c.Tick() && !hidden.fullyHidden && !hidden.autoHide && c.Journal().preferences == p &&
+              c.Journal().hiddenTaskbars.size() == 2 && hidden.starts == 0 &&
+              hiddenFiles.saveWrites == writesBeforeHover,
+              "temporary tray/edge reveal restores taskbar visibility without rewriting disk journal");
         c.SetTrayReveal(false);
-        Check(c.Tick()&&hidden.fullyHidden&&hidden.autoHide&&c.Journal().hiddenTaskbars.size()==2,
-              "ending tray access restores hiding with durable original window state");
+        Check(c.Tick() && hidden.fullyHidden && !hidden.autoHide && c.Journal().hiddenTaskbars.size() == 2 &&
+              hiddenFiles.saveWrites == writesBeforeHover,
+              "ending tray/edge reveal reapplies hiding without rewriting disk journal");
         hidden.fullyHidden = false;
         Check(c.Tick() && hidden.fullyHidden && c.Journal().hiddenTaskbars[0].visible,
               "Explorer reveal is suppressed without overwriting original visibility");
@@ -146,6 +153,36 @@ int main() {
         Controller afterCrash(hiddenStore, "taskbar.json", hidden);
         Check(afterCrash.Tick() && !hidden.fullyHidden && !afterCrash.Snapshot().pendingRecovery,
               "disabled startup recovers full hiding from a previous process");
+
+        // Regression: FullyHidden journals pre-existing Windows auto-hide=true
+        // before turning it off, checks SetAutoHide errors, and restores it.
+        Files nativeAutoFiles; RecordStore nativeAutoStore(nativeAutoFiles);
+        Port nativeAuto; nativeAuto.files = &nativeAutoFiles; nativeAuto.mode = Mode::Windows11X64;
+        nativeAuto.autoHide = true;
+        nativeAuto.visibility = {first};
+        Controller preserveAuto(nativeAutoStore, "taskbar.json", nativeAuto);
+        Preferences full; full.enabled = true; full.transparentTaskbar = false; full.autoHideTaskbar = true;
+        full.hideBehavior = HideBehavior::FullyHidden;
+        nativeAuto.failAutoHide = true;
+        Check(!preserveAuto.Apply(full) && preserveAuto.Snapshot().error == Error::ApplyAutoHide &&
+              preserveAuto.Journal().ownsAutoHide && preserveAuto.Journal().originalAutoHide,
+              "SetAutoHide(false) failure in FullyHidden is reported after durable journaling");
+        nativeAuto.failAutoHide = false;
+        Check(preserveAuto.Apply(full) && !nativeAuto.autoHide && nativeAuto.fullyHidden &&
+              preserveAuto.Journal().ownsAutoHide && preserveAuto.Journal().originalAutoHide,
+              "FullyHidden journals original Windows auto-hide=true before disabling it");
+        const int writesBeforeReveal = nativeAutoFiles.saveWrites;
+        preserveAuto.SetTrayReveal(true);
+        Check(preserveAuto.Tick() && !nativeAuto.fullyHidden && !nativeAuto.autoHide &&
+              nativeAutoFiles.saveWrites == writesBeforeReveal,
+              "temporary edge reveal in FullyHidden keeps auto-hide off and avoids disk writes");
+        preserveAuto.SetTrayReveal(false);
+        Check(preserveAuto.Tick() && nativeAuto.fullyHidden && !nativeAuto.autoHide &&
+              nativeAutoFiles.saveWrites == writesBeforeReveal,
+              "leaving edge reveal re-hides without rewriting disk journal");
+        Check(preserveAuto.Shutdown() && nativeAuto.autoHide && !nativeAuto.fullyHidden &&
+              !preserveAuto.Journal().ownsAutoHide && !preserveAuto.Snapshot().pendingRecovery,
+              "Shutdown restores user's original Windows auto-hide=true");
     }
     for (const auto mode : {Mode::Classic, Mode::Windows11X64}) {
         Files nativeFiles; RecordStore nativeStore(nativeFiles); Port port; port.files=&nativeFiles; port.mode=mode;
@@ -266,14 +303,14 @@ int main() {
             Controller c(hideStore, "taskbar.json", denied);
             Preferences hidden; hidden.enabled = true; hidden.autoHideTaskbar = true;
             hidden.hideBehavior = HideBehavior::FullyHidden;
-            Check(!c.Apply(hidden) && c.Snapshot().error == failure && denied.autoHide && denied.fullyHidden &&
+            Check(!c.Apply(hidden) && c.Snapshot().error == failure && !denied.autoHide && denied.fullyHidden &&
                   c.Snapshot().hideApplied && c.Snapshot().effectiveAutoHide && c.Snapshot().fullyHidden,
                   "transparency acquisition failure preserves applied hiding");
             Check(c.Journal().preferences == hidden && c.Journal().hiddenTaskbars.size() == 1 && denied.starts == 0,
                   "hiding preference is durable even when transparency cannot acquire");
             const auto starts = denied.starts, stops = denied.stops, resets = denied.resetFailures;
             denied.fullyHidden = false;
-            Check(c.MaintainHiding() && denied.autoHide && denied.fullyHidden && c.Snapshot().hideApplied &&
+            Check(c.MaintainHiding() && !denied.autoHide && denied.fullyHidden && c.Snapshot().hideApplied &&
                   c.Snapshot().error == failure && !c.Snapshot().running && denied.starts == starts &&
                   denied.stops == stops && denied.resetFailures == resets,
                   "paused transparency still maintains hiding without a core retry");

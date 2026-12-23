@@ -49,6 +49,7 @@ const text={
     diagnosticCopied:'诊断摘要已复制，可直接发给 AI 或开发者。',
     diagnosticExported:'诊断包已导出。',diagnosticCleared:'本地诊断记录已清除。',diagnosticClearFailed:'原生记录暂不可清除，请稍后重试。',
     diagnosticClearConfirm:'确定清除问题记录和运行事件吗？',
+    licenseNotice:'开源许可：AGPL-3.0（基于 HloongDev/Lumedesktop 1.1.7 修改），源码仓库：',
   },
   en:{
     settings:'Settings',categories:'Settings categories',back:'Back',general:'General',user:'User settings',autostart:'Startup',updateReminders:'Update reminders',diagnostics:'Diagnostics & maintenance',support:'Report a problem',about:'About',agreement:'User agreement',
@@ -92,6 +93,7 @@ const text={
     diagnosticCopied:'Diagnostic summary copied. You can send it to the developer or AI.',
     diagnosticExported:'Diagnostic package exported.',diagnosticCleared:'Local diagnostic records cleared.',
     diagnosticClearFailed:'Native records could not be cleared. Try again later.',diagnosticClearConfirm:'Clear the issue note and runtime events?',
+    licenseNotice:'Licensed under AGPL-3.0 (forked from HloongDev/Lumedesktop 1.1.7). Source: ',
   },
 };
 text['zh-TW']=Object.fromEntries(Object.entries(text['zh-CN']).map(([key,value])=>[
@@ -109,7 +111,7 @@ const errorKeys={
   'update-manifest':'updateInvalid','update-version':'updateInvalid','update-verification':'updateInvalid','update-tls':'updateInvalid',
   'update-response':'updateInvalid','update-too-large':'updateInvalid','update-redirect':'updateInvalid',
   'update-timeout':'updateTimeout','update-cancelled':'updateCancelled',
-  'update-checksum':'updateInvalid','update-cache':'failure','update-installer':'failure','update-install-cancelled':'updateCancelled',
+  'update-checksum':'updateInvalid','update-signature':'updateInvalid','update-cache':'failure','update-installer':'failure','update-install-cancelled':'updateCancelled',
 };
 // 与原 SettingsWindow 相同的 Font Awesome 图标路径。
 const icon=(name,path,width=512)=>`<svg data-icon="${name}" viewBox="0 0 ${width} 512" aria-hidden="true"><path fill="currentColor" d="${path}"/></svg>`;
@@ -173,7 +175,7 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     <div class="application-settings__field"><div class="application-settings__label" data-settings-text="supportChecks"></div>
     <div class="application-settings__diagnostics-evidence" data-support-checks></div></div>
     <p class="application-settings__support-help"><span data-settings-text="supportHelp"></span>
-    <a href="https://www.lumedesktop.com/bugs.html" target="_blank" rel="noopener" data-support-action="open-help" data-settings-text="supportDocument"></a></p></div>
+    <a href="https://github.com/hl243163-rgb/Lumedesktop/issues" target="_blank" rel="noopener" data-support-action="open-help" data-settings-text="supportDocument"></a></p></div>
     <div class="application-settings__panel application-settings__diagnostics" data-settings-panel="diagnostics" hidden>
     <div class="application-settings__diagnostics-intro"><div class="application-settings__label" data-settings-text="diagnostics"></div>
     <p class="application-settings__description" data-settings-text="diagnosticDescription"></p>
@@ -193,10 +195,10 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     </div>
     <div class="application-settings__panel application-settings__about" data-settings-panel="about" hidden>
     <div class="application-settings__brand"><div class="application-settings__logo">${LUME_LOGO}</div><div class="application-settings__brand-name">LumeDesktop</div>
-    <div class="application-settings__version"><span data-settings-text="version"></span> 1.1.7</div>
+    <div class="application-settings__version"><span data-settings-text="version"></span> 1.8.3</div>
     <div class="application-settings__update-actions">${['checkUpdate','downloadUpdate','installUpdate'].map(action=>`<button type="button" data-settings-action="${action}">${action==='checkUpdate'?REFRESH_ICON:`<span class="application-settings__glyph" aria-hidden="true">${action==='downloadUpdate'?'&#xE896;':'&#xE74E;'}</span>`}<span data-settings-text="${action}"></span></button>`).join('')}</div>
     <div data-update-status role="status" aria-live="polite"></div><progress data-update-progress max="100" hidden></progress></div>
-    <div class="application-settings__copyright">Copyright 2026 LumeDesktop · <button type="button" class="application-settings__legal" data-settings-legal data-settings-text="agreement"></button></div><div class="application-settings__legal-text" data-settings-legal-text hidden></div></div></div>
+    <div class="application-settings__copyright">Copyright 2026 LumeDesktop · <button type="button" class="application-settings__legal" data-settings-legal data-settings-text="agreement"></button><div class="application-settings__license"><span data-settings-text="licenseNotice"></span><a href="https://github.com/hl243163-rgb/Lumedesktop" target="_blank" rel="noopener" data-settings-source>github.com/hl243163-rgb/Lumedesktop</a></div></div><div class="application-settings__legal-text" data-settings-legal-text hidden></div></div></div>
     <p class="application-settings__message" data-settings-message role="status" aria-live="polite"></p></section>`;
   host.replaceChildren(root);
   const $=selector=>root.querySelector(selector),panels=[...root.querySelectorAll('[data-settings-panel]')];

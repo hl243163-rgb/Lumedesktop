@@ -128,9 +128,12 @@ try {
   assert.equal(find('[data-settings-text="supportHelp"]').textContent,'解决方式请查看');
   const supportDocument=find('a[data-support-action="open-help"]');
   assert.equal(supportDocument.textContent,'官方bug解决文档');
-  assert.equal(supportDocument.href,'https://www.lumedesktop.com/bugs.html');
+  assert.equal(supportDocument.href,'https://github.com/hl243163-rgb/Lumedesktop/issues');
   supportDocument.click();
   assert.deepEqual(commands.at(-1),['diagnostic-report','open-help','']);
+  controller.show('about');
+  assert.equal(find('a[data-settings-source]').href,'https://github.com/hl243163-rgb/Lumedesktop');
+  assert.match(find('[data-settings-text="licenseNotice"]').textContent,/AGPL-3\.0/);
   controller.show('general');
   sent=false;
   change('[data-setting="balancedMode"]',false);

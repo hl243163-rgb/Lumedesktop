@@ -44,7 +44,7 @@ struct Fixture {
     }
     void Tomorrow() { now.localDay = 20261001; now.utcMillis += 86400000; }
 };
-ManifestResult Newer() { return {{"incompatible", "1.2.0", 0}, "update-incompatible"}; }
+ManifestResult Newer() { return {{"incompatible", "1.9.0", 0}, "update-incompatible"}; }
 void Pump() {
     MSG message{};
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
@@ -75,7 +75,7 @@ void AutomaticIslandDelivery() {
     bool ready = false;
     int attempts = 0, shown = 0;
     options.showAutomatic = [&](const Notice& notice) {
-        Check(!notice.manual && notice.version == "1.2.0", "automatic island reminder receives native release metadata");
+        Check(!notice.manual && notice.version == "1.9.0", "automatic island reminder receives native release metadata");
         ++attempts;
         if (ready) ++shown;
         return ready;
@@ -251,7 +251,7 @@ void InAppDelivery() {
     int attempts = 0;
     options.showInApp = [&](const Notice& notice) {
         ++attempts;
-        Check(notice.kind == NoticeKind::Incompatible && notice.version == "1.2.0",
+        Check(notice.kind == NoticeKind::Incompatible && notice.version == "1.9.0",
               "in-app presenter receives classified metadata");
         return ready;
     };

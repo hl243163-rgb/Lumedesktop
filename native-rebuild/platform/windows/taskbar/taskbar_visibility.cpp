@@ -15,13 +15,6 @@ bool LooksHidden(HWND window) {
     COLORREF key = 0; BYTE alpha = 255; DWORD flags = 0;
     return GetLayeredWindowAttributes(window, &key, &alpha, &flags) && (flags & LWA_ALPHA) && alpha == 0;
 }
-// 隐藏态判定：不再要求窗口处于 SW_HIDE。透明内核需要一个"可见"的任务栏窗口
-// 才能维持注入；用 SW_HIDE 会让内核判定效果丢失并触发看门狗回退。
-bool HideCandidate(HWND window) {
-    if (!IsWindow(window)) return false;
-    long style = GetWindowLongW(window, -20);
-    return (style & 0x00080000) && (style & 0x00000020) ? false : true;
-}
 bool Capture(HWND window, taskbar::Visibility& out) {
     if (!IsWindow(window)) return false;
     out.extendedStyle = static_cast<std::uint32_t>(GetWindowLongPtrW(window, GWL_EXSTYLE));
@@ -69,8 +62,9 @@ bool Restore(HWND window, const taskbar::Visibility& original) {
             flags != original.layeredFlags || ((flags & LWA_COLORKEY) && key != original.colorKey) ||
             ((flags & LWA_ALPHA) && alpha != original.alpha)) return false;
     }
-    // 窗口一直是可见的，只需确保没有遗留的 SW_HIDE 状态。
-    if (!IsWindowVisible(window) && !ShowWindowAsync(window, SW_SHOWNA)) return false;
+    // 还原窗口可见性：尊重捕获到的 original.visible，同时清除遗留的 SW_HIDE。
+    if (original.visible && !IsWindowVisible(window) && !ShowWindowAsync(window, SW_SHOWNA)) return false;
+    if (!original.visible && IsWindowVisible(window) && !ShowWindowAsync(window, SW_HIDE)) return false;
     RemovePropW(window, OwnerMark);
     RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
     return true;

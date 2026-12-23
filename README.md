@@ -1,4 +1,4 @@
-# Lume Desktop 1.8.1
+# Lume Desktop 1.8.3
 
 > 把 Windows 桌面收拾成自己喜欢的样子：壁纸、组件、任务栏、Dock、启动台、灵动岛、音乐，全在一个客户端里。
 
@@ -16,7 +16,7 @@
 
 Lume 是一个 Windows 桌面美化客户端：原生 Win32 + WebView2 界面，自带一套桌面小组件、任务栏接管、Dock 与启动台，以及一个内置音乐播放器。它不替换资源管理器，而是在桌面上叠一层自己的窗口，随时可以退出还原。
 
-当前版本 **1.8.1**（Windows 10/11 x64）。
+当前版本 **1.8.3**（Windows 10/11 x64）。
 
 ## 功能
 
@@ -78,6 +78,16 @@ Lume 是一个 Windows 桌面美化客户端：原生 Win32 + WebView2 界面，
 
 ## 更新记录
 
+### 1.8.3
+
+- **修复任务栏运行时销毁竞态与异常退出恢复**：`TaskbarRuntime::Restore()` 现与 `Shutdown()` 统一串行并等待工作线程退出，消除 UAF 风险；`RestoreVisibility` 在 HWND 失效或 Explorer 重启后主动触发 `RepairOrphans()`；卸载钩子同步兜底还原遗留的透明隐藏任务栏。
+- **持久化保护用户原有系统自动隐藏设置**：完全隐藏模式关闭系统自动隐藏前先写入恢复日志并检查返回值，退出或关闭隐藏时准确还原；临时悬停唤出不再每次重写磁盘 `taskbar-state.json`，且 60ms 边缘采样与完整 `Tick()` 解耦。
+- **全面强化完全隐藏边缘唤醒与 Dock 协同**：按实际任务栏窗口（含副屏 `Shell_SecondaryTrayWnd`）矩形、停靠边与 DPI 计算触发区，兼容开始菜单/托盘弹窗，全屏游戏自动抑制；修复 Dock `TaskbarRevealed` 位掩码与多屏检测，悬停底部 Dock 时不再误唤任务栏引发抖动。
+- **消除 Dock 激活卡鼠标钩子与补齐 UWP 应用支持**：`BringForward()` 改为非阻塞 `PostMessageW(SC_RESTORE)` + `ShowWindowAsync`，避免阻塞 `WH_MOUSE_LL`；进程父链快照改为按需拍摄并校验进程创建时间防 PID 复用，同时解析 `ApplicationFrameHost.exe` 子进程让 UWP/商店应用正常显示在 Dock。
+- **更新器安全加固**：更新源切换至本 Fork 仓库（拒绝上游域名静默覆盖），安装启动前强制 `WinVerifyTrust` Authenticode 签名校验并规范化 `/DIR="..."` 末尾反斜杠。
+- **启动器与下载稳定性修复**：修复非 MSVC 构建丢 CLI 参数、仅消费前置 `--dry-run`/`--check`/`-n`（不拦截 `--` 及主程序参数）、日志改为 UTF-8 且自动轮转；修复壁纸断点续传末尾字节 416 Range 越界与天气重复 `User-Agent` 头。
+- **版本统一与 AGPL-3.0 合规**：统一全仓版本号至 `1.8.3`，关于页展示 AGPL-3.0 协议与本 Fork 源码地址，安装包与打包脚本补齐根目录 `LICENSE`、`THIRD-PARTY.md` 与 `SOURCE-REVISION.txt`。
+
 ### 1.8.2
 
 - **修好「鼠标压到底边叫不出任务栏」**：完全隐藏时，边缘唤醒的轮询原本和透明内核共用一个 worker，内核一报错（最常见是与 TranslucentTB 冲突，`error=conflict`）就进入退避，六次之后 `MsgWaitForMultipleObjectsEx` 以 `INFINITE` 睡死，任务栏再也唤不出来。现在这条链路独立按 60ms 采样光标，内核失败照常唤出。
@@ -112,7 +122,7 @@ Lume 是一个 Windows 桌面美化客户端：原生 Win32 + WebView2 界面，
 
 ## 下载与安装
 
-1. 到 [Releases](https://github.com/hl243163-rgb/Lumedesktop/releases/latest) 下载 `Lume-1.8.1-win-x64.zip`
+1. 到 [Releases](https://github.com/hl243163-rgb/Lumedesktop/releases/latest) 下载 `Lume-1.8.3-win-x64.zip`
 2. 解压到任意目录（路径带空格也可以）
 3. 运行 `Lume\LumeLauncher.exe`（它只做一件事：把启动转交给同目录的 `LumeShell.exe`，等价于直接运行 `LumeShell.exe`）
 
@@ -132,7 +142,7 @@ Lume 设置 → 任务栏美化：
 - 自动隐藏任务栏：开
 - 隐藏行为：选「完全隐藏」（这是外壳接管的隐藏方式，也是透明与隐藏能共存的关键）
 
-之后鼠标碰屏幕最底边约 5px 会把任务栏叫出来，移开自动收起。
+之后鼠标碰任务栏所在屏幕边缘约 8px（按 DPI 缩放）会把任务栏叫出来，移开自动收起；打开开始菜单或托盘弹窗时保持可见，全屏游戏时自动抑制。
 
 **Dock 贴底**
 
@@ -177,7 +187,7 @@ cmake --build --preset windows-release
 ## 常见问题
 
 **任务栏点了没反应？**
-先看 `%LOCALAPPDATA%\Lume\Diagnostics\lume.log` 里有没有 `taskbar-flap: fallback=native`——那是掉线保护把透明关掉了，任务栏已回到原生状态。想重新开启：设置里重新打开任务栏美化。
+先看 `%LOCALAPPDATA%\Lume\Diagnostics\lume.log` 里有没有 `taskbar-flap: fallback=hide-only`（保留隐藏、关闭透明）或 `taskbar-flap: fallback=native`（退回原生任务栏）——那是掉线保护触发了自动降级，任务栏已恢复可点击。想重新开启：设置里重新打开任务栏美化。
 
 **透明开了但任务栏不出现/不收起？**
 隐藏行为要选「完全隐藏」；选「自动隐藏」会交给 Windows 管理，和透明内核会抢状态。
@@ -197,7 +207,7 @@ cmake --build --preset windows-release
 不会。全屏窗口激活时 Dock 与组件会自动避让。
 
 **更新检查提示有新版本？**
-自动更新指向本仓库的 Releases；如需关闭，在设置里关掉更新提示。
+更新检查固定指向本 Fork 仓库（`hl243163-rgb/Lumedesktop`），静默安装前强制核验 SHA-256 与 Authenticode 数字签名（未签名安装包将被拒绝静默执行）；如需关闭提醒，可在设置里关掉「更新提醒」。
 
 ## 许可
 

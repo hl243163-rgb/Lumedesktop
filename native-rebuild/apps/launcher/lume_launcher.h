@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,10 +35,13 @@ struct ForwardPlan {
     std::wstring commandLine;      // 含 argv[0] 的完整命令行
 };
 
-// 启动器自己的开关（--dry-run / --check / -n），不转发给主程序。
+// 启动器日志单文件大小上限（字节）；超过后轮转至 .1。
+inline constexpr std::uint64_t kMaxLauncherLogBytes = 256u * 1024u;
+
+// 启动器自己的开关（--dry-run / --check / -n），仅在首个非启动器参数或 "--" 之前有效。
 bool IsLauncherOwnFlag(std::wstring_view value) noexcept;
 
-// 去掉启动器自己的开关，剩下的才是主程序该收到的参数。
+// 去掉启动器自己的前置开关（以及可选的前置 "--" 分隔符），其余原样透传给主程序。
 std::vector<std::wstring> ForwardableArguments(const std::vector<std::wstring>& arguments);
 
 // 按 MSVC CRT 的解析口径给单个参数加引号；不需要引号时原样返回。
@@ -51,8 +55,12 @@ std::wstring ComposeCommandLine(std::wstring_view executable,
 ForwardPlan BuildForwardPlan(std::wstring_view launcherDirectory,
                              const std::vector<std::wstring>& arguments);
 
-// 追加一行启动器日志到 %LOCALAPPDATA%\Lume\Diagnostics\lume-launcher.log。
-// 日志写不出来只返回 false，绝不打断启动。
+// 追加一行 UTF-8 启动器日志到指定路径，超出上限时轮转至 <path>.1。
+bool AppendLauncherLogToPath(std::wstring_view path, std::wstring_view line,
+                             std::uint64_t maxBytes = kMaxLauncherLogBytes);
+
+// 追加一行 UTF-8 启动器日志到 %LOCALAPPDATA%\Lume\Diagnostics\lume-launcher.log。
+// 测试构建（LUME_NATIVE_TESTING）下不触碰真实的 %LOCALAPPDATA%；日志写不出来只返回 false。
 bool AppendLauncherLog(std::wstring_view line);
 
 // 真正拉起主程序。返回 0 表示已交给主程序，否则是 CreateProcessW 的 Win32 错误码。

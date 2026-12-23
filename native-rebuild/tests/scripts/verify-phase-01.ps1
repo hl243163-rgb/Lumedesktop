@@ -6,12 +6,13 @@ $verificationRoot = Join-Path $repoRoot 'build-artifacts\native-rebuild\verifica
 New-Item -ItemType Directory -Force -Path $verificationRoot | Out-Null
 $reportPath = Join-Path $verificationRoot 'phase-01.txt'
 
-# LumeLauncher 现在真的会拉起 LumeShell.exe，校验不能让它在这个环节启动第二个主程序，
-# 所以用 --dry-run：只解析目标并退出，退出码仍能反映"主程序是否存在"。
+# LumeLauncher 使用 --dry-run 验证转发链路；LumeShell.exe 是常驻 GUI 进程，
+# 不能以 -Wait 启动（会永久阻塞），此处校验产物存在与 PE 头完整性即可；
+# LumeMusicHost.exe 无 --pipe 参数时会立即返回 0。
 $executables = @(
-    [pscustomobject]@{ Name = 'LumeLauncher.exe'; Arguments = @('--dry-run') },
-    [pscustomobject]@{ Name = 'LumeShell.exe'; Arguments = @() },
-    [pscustomobject]@{ Name = 'LumeMusicHost.exe'; Arguments = @() }
+    [pscustomobject]@{ Name = 'LumeLauncher.exe'; Arguments = @('--dry-run'); Execute = $true },
+    [pscustomobject]@{ Name = 'LumeShell.exe'; Arguments = @(); Execute = $false },
+    [pscustomobject]@{ Name = 'LumeMusicHost.exe'; Arguments = @(); Execute = $true }
 )
 
 $lines = [System.Collections.Generic.List[string]]::new()
@@ -24,9 +25,16 @@ foreach ($entry in $executables) {
         throw "Missing executable: $path"
     }
     $file = Get-Item -LiteralPath $path
+    if (-not $entry.Execute) {
+        $header = [System.IO.File]::ReadAllBytes($path)
+        if ($header.Length -lt 2 -or $header[0] -ne 0x4D -or $header[1] -ne 0x5A) {
+            throw "Invalid PE executable: $($entry.Name)"
+        }
+        $lines.Add("$($entry.Name)=$($file.Length) bytes pe=ok")
+        continue
+    }
     $startArgs = @{
         FilePath    = $path
-        Wait        = $true
         PassThru    = $true
         WindowStyle = 'Hidden'
     }
@@ -34,6 +42,10 @@ foreach ($entry in $executables) {
         $startArgs['ArgumentList'] = $entry.Arguments
     }
     $process = Start-Process @startArgs
+    if (-not $process.WaitForExit(15000)) {
+        try { $process.Kill() } catch {}
+        throw "Executable timed out: $($entry.Name)"
+    }
     if ($process.ExitCode -ne 0) {
         throw "Executable failed: $($entry.Name) exit=$($process.ExitCode)"
     }

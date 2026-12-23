@@ -127,7 +127,8 @@ bool AllExited(const std::vector<Process>& processes) {
 }
 }
 InstallShutdownResult StopInstalledLume(const fs::path& directory, InstallShutdownTiming timing) {
-    if (directory.empty() || !directory.is_absolute()) return InstallShutdownResult::InvalidDirectory;
+    if (directory.empty() || !directory.is_absolute() || directory == directory.root_path())
+        return InstallShutdownResult::InvalidDirectory;
     fs::path root(Canonical(directory));
     // Missing directories canonicalize "Lume\\." to "Lume\\"; existing ones do not.
     // Remove only the empty terminal component before building the boundary prefix.

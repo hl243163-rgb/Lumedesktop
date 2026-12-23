@@ -3,6 +3,7 @@
 #include "vendor/nlohmann/json.hpp"
 #include <windows.h>
 #include <psapi.h>
+#include <shellapi.h>
 #include <tlhelp32.h>
 #include <atomic>
 #include <chrono>
@@ -785,8 +786,15 @@ int main(int count, char** args) {
             L"Lume Taskbar Core - Error", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
         return 0;
     }
-    if (count == 4 && !std::strcmp(args[1], "--taskbar-status-fixture") && !std::strcmp(args[2], "--lume-status-file"))
-        return RunCoreFixture(false, std::filesystem::u8path(args[3]));
+    if (count == 4 && !std::strcmp(args[1], "--taskbar-status-fixture") && !std::strcmp(args[2], "--lume-status-file")) {
+        int wideCount = 0;
+        std::filesystem::path statusPath;
+        if (LPWSTR* wideArgs = CommandLineToArgvW(GetCommandLineW(), &wideCount)) {
+            if (wideCount == 4) statusPath = wideArgs[3];
+            LocalFree(wideArgs);
+        }
+        return RunCoreFixture(false, statusPath.empty() ? std::filesystem::path(args[3]) : std::move(statusPath));
+    }
     if ((count == 2 || (count == 4 && !std::strcmp(args[2], "--lume-status-file"))) &&
         !std::strcmp(args[1], "--taskbar-synthetic-exit")) { Sleep(900); return 0; }
     if (count == 2 && !std::strcmp(args[1], "--taskbar-kernel-fixture")) { Sleep(15000); return 0; }
@@ -895,7 +903,40 @@ int main(int count, char** args) {
           "withdrawn demand restores the taskbar and releases the worker");
     Check(runtime.Apply(on) && Wait([&] { return runtime.Snapshot().state.running; }), "re-enable after cancelled start");
     Check(runtime.Shutdown() && !shared.autoHide && shared.active == 0, "shutdown restores and joins owned worker");
-    Check(notifications > 0 && !runtime.Apply(on), "completion is reported and shutdown is terminal");
+    Check(notifications > 0 && !runtime.Apply(on) && !runtime.Restore(),
+          "completion is reported and shutdown is terminal for both Apply and Restore");
+    {
+        // Regression: concurrent Restore() and Shutdown() must serialize cleanly
+        // without touching a destroyed controller/port.
+        for (int round = 0; round < 8; ++round) {
+            Files raceFiles; Shared raceState;
+            TaskbarRuntime racing(paths, {}, &raceFiles,
+                [&](const auto&, const auto& cancel) { return std::make_unique<Port>(raceState, cancel); });
+            Check(racing.Apply(on) && Wait([&] { return racing.Snapshot().state.running; }), "race fixture starts");
+            std::thread restorer([&] {
+                for (int i = 0; i < 10; ++i) racing.Restore();
+            });
+            Check(racing.Shutdown(), "concurrent shutdown succeeds cleanly");
+            restorer.join();
+            Check(!racing.Restore(), "Restore stays refused after concurrent shutdown");
+        }
+    }
+    {
+        // Regression: conflict in transparency-only mode degrades to native (enabled=false)
+        // instead of looping with transparentTaskbar=false while staying enabled.
+        Files conflictFiles; Shared conflictState; conflictState.startError = Error::Conflict;
+        TaskbarRuntime conflictRuntime(paths, {}, &conflictFiles,
+            [&](const auto&, const auto& cancel) { return std::make_unique<Port>(conflictState, cancel); });
+        Preferences transparentOnly; transparentOnly.enabled = true;
+        transparentOnly.transparentTaskbar = true; transparentOnly.autoHideTaskbar = false;
+        Check(conflictRuntime.Apply(transparentOnly) &&
+              Wait([&] {
+                  const auto s = conflictRuntime.Snapshot();
+                  return !s.state.preferences.enabled && !s.state.preferences.transparentTaskbar && !s.worker;
+              }, 2000),
+              "transparency-only conflict degrades cleanly to native taskbar and stops worker");
+        Check(conflictRuntime.Shutdown(), "conflict fallback runtime shuts down cleanly");
+    }
     {
         Files queuedFiles; Shared queuedState; queuedState.blockStart = true;
         TaskbarRuntime queued(paths, {}, &queuedFiles,

@@ -128,17 +128,46 @@ bool Controller::ApplyHiding(const Preferences& preferences) {
     hideApplied_ = false;
     // With no hide request Windows is the owner, including when only transparency is enabled.
     if (!preferences.autoHideTaskbar) {
+        // Temporary edge/tray reveal during FullyHidden mode: toggle taskbar
+        // visibility directly without erasing the durable journal or rewriting
+        // taskbar-state.json on every hover.
+        if (trayReveal_ && record_.preferences.enabled && record_.preferences.autoHideTaskbar &&
+            record_.preferences.hideBehavior == HideBehavior::FullyHidden) {
+            bool ok = true;
+            for (const auto& hidden : record_.hiddenTaskbars) {
+                if (port_.RestoreVisibility(hidden) == RestoreResult::Failed) ok = false;
+            }
+            if (!ok) return Fail(Error::Recovery);
+            hideApplied_ = true;
+            return true;
+        }
         if (!RestoreHiding()) return false;
         hideApplied_ = true;
         return true;
     }
     // 全隐藏模式：显示/隐藏完全由外壳按鼠标位置决定（见 taskbar_runtime 的
-    // 边缘唤醒）。这里绝不能再去改系统的自动隐藏设置——透明内核和系统自动隐藏
-    // 在同一个任务栏窗口上抢状态，会把悬停展开顶回去，表现为"移到底边不弹出"。
+    // 边缘唤醒）。系统自动隐藏需要临时关闭以免与透明内核抢状态，但在改动前
+    // 必须先写入恢复日志，确保退出或关闭隐藏后能还原用户原有的自动隐藏设置。
     if (preferences.hideBehavior == HideBehavior::FullyHidden) {
         bool windowsAutoHide = false;
-        if (port_.ReadAutoHide(windowsAutoHide) == Error::None && windowsAutoHide)
-            port_.SetAutoHide(false);
+        auto error = port_.ReadAutoHide(windowsAutoHide);
+        if (error != Error::None) return Fail(error);
+        if (windowsAutoHide) {
+            if (!record_.ownsAutoHide) {
+                auto next = record_;
+                next.ownsAutoHide = true;
+                next.originalAutoHide = true;
+                if (!Save(std::move(next))) return false;
+            }
+            error = port_.SetAutoHide(false);
+            if (error != Error::None) return Fail(error);
+            if (record_.ownsAutoHide && !record_.originalAutoHide) {
+                // Switched from AutoHide mode back to user's original false state.
+                auto next = record_;
+                next.ownsAutoHide = false;
+                if (!Save(std::move(next))) return false;
+            }
+        }
         observingAutoHide_ = false;
         if (!ApplyVisibility(true)) return false;
         hideApplied_ = true;

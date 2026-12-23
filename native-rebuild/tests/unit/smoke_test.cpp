@@ -1,5 +1,6 @@
-#include <cassert>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -30,12 +31,15 @@ int main() {
     (void)argv;
 
     // 各入口在测试构建下都不启动真实界面。
-    assert(RunLauncher(0, argv) == 0);
-    assert(RunShell(0, argv) == 0);
-    assert(RunMusicHost(0, argv) == 0);
+    Check(RunLauncher(0, argv) == 0, "RunLauncher 测试构建返回 0");
+    Check(RunShell(0, argv) == 0, "RunShell 测试构建返回 0");
+    Check(RunMusicHost(0, argv) == 0, "RunMusicHost 测试构建返回 0");
 
+    using lume::launcher::AppendLauncherLogToPath;
     using lume::launcher::BuildForwardPlan;
     using lume::launcher::ComposeCommandLine;
+    using lume::launcher::ForwardableArguments;
+    using lume::launcher::kExitOk;
     using lume::launcher::kExitShellMissing;
     using lume::launcher::PlanStatus;
     using lume::launcher::QuoteArgument;
@@ -76,16 +80,59 @@ int main() {
     const auto unresolved = BuildForwardPlan(L"", kNoArguments);
     Check(unresolved.status == PlanStatus::LauncherPathUnknown, "目录未知时状态正确");
 
-    // 启动器自己的开关不能漏给主程序。
+    // 启动器自己的前置开关不能漏给主程序，但在 "--" 或主程序参数之后必须原样保留。
     const std::vector<std::wstring> dryRunArguments = {L"--dry-run"};
     const auto dryRunPlan = BuildForwardPlan(L"Z:\\lume-does-not-exist", dryRunArguments);
     Check(dryRunPlan.commandLine.find(L"--dry-run") == std::wstring::npos,
-        "--dry-run 由启动器消费，不转发给主程序");
+        "--dry-run 作为前置开关由启动器消费，不转发给主程序");
+
+    const std::vector<std::wstring> afterSeparator = {L"--", L"--dry-run", L"-n"};
+    Check(ForwardableArguments(afterSeparator) == std::vector<std::wstring>{L"--dry-run", L"-n"},
+        "-- 之后的 --dry-run 与 -n 必须原样透传给主程序");
+
+    const std::vector<std::wstring> insideShellArgs = {L"--login-callback", L"-n", L"--check"};
+    Check(ForwardableArguments(insideShellArgs) == insideShellArgs,
+        "主程序参数之后的 -n / --check 不得被启动器拦截");
+
+    const std::vector<std::wstring> leadingAndForwarded = {L"--check", L"--tray-only", L"-n"};
+    Check(ForwardableArguments(leadingAndForwarded) == std::vector<std::wstring>{L"--tray-only", L"-n"},
+        "仅消费前置启动器开关，保留主程序自带参数");
 
     // 找不到主程序时要返回可诊断的非零退出码，而不是静默的 0。
     Check(Run(L"Z:\\lume-does-not-exist", kNoArguments) == kExitShellMissing,
         "缺少 LumeShell.exe 时返回非 0");
     Check(Run(L"", kNoArguments) == kExitShellMissing, "目录未知时返回非 0");
+
+    // 测试构建下 Run() 面对存在的 LumeShell.exe 也不应拉起真实进程，并校验 UTF-8 日志与轮转。
+    {
+        namespace fs = std::filesystem;
+        const auto tempDir = fs::temp_directory_path() / L"lume-launcher-smoke-test";
+        std::error_code ec;
+        fs::remove_all(tempDir, ec);
+        fs::create_directories(tempDir, ec);
+        {
+            std::ofstream dummyShell(tempDir / L"LumeShell.exe", std::ios::binary);
+            dummyShell << "fixture";
+        }
+        const auto readyPlan = BuildForwardPlan(tempDir.wstring(), {L"--tray-only"});
+        Check(readyPlan.status == PlanStatus::Ready, "存在 LumeShell.exe 时计划状态为 Ready");
+        Check(Run(tempDir.wstring(), {L"--tray-only"}) == kExitOk,
+            "测试构建下 Run() 对 Ready 计划直接返回成功且不拉起进程");
+
+        const auto logPath = tempDir / L"launcher.log";
+        Check(AppendLauncherLogToPath(logPath.wstring(), L"中文日志 ok", 128),
+            "写入第一条 UTF-8 启动器日志");
+        {
+            std::ifstream in(logPath, std::ios::binary);
+            const std::string bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+            Check(bytes.find('\0') == std::string::npos, "日志为 UTF-8 而非 UTF-16LE");
+            Check(bytes.find("ok\r\n") != std::string::npos, "UTF-8 日志包含预期正文");
+        }
+        Check(AppendLauncherLogToPath(logPath.wstring(), std::wstring(140, L'x'), 128),
+            "超限写入触发日志轮转");
+        Check(fs::exists(fs::path(logPath.wstring() + L".1")), "旧日志轮转到 .1 备份文件");
+        fs::remove_all(tempDir, ec);
+    }
 
     if (failures != 0) std::fprintf(stderr, "smoke: %d 项失败\n", failures);
     return failures == 0 ? 0 : 1;

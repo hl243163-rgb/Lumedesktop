@@ -30,16 +30,38 @@ constexpr const wchar_t* IconClass = lume::window_ids::DockIconsClass;
 constexpr const wchar_t* BarClass = lume::window_ids::DockBarClass;
 constexpr UINT_PTR TaskbarWatchTimer = 0xD0C4;
 
-// 系统任务栏此刻是不是真的露出来了。Lume 的隐藏态 = 窗口保留 + 分层透明 + alpha 0；
-// 没有这组标记就说明它正显示在屏幕上（原生或已被唤出）。
-bool TaskbarRevealed() {
-    const HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
-    if (!tray || !IsWindowVisible(tray)) return false;
-    const LONG_PTR style = GetWindowLongPtrW(tray, GWL_EXSTYLE);
-    if (!(style & (WS_EX_LAYERED | WS_EX_TRANSPARENT))) return true;
-    COLORREF key = 0; BYTE alpha = 255; DWORD flags = 0;
-    if (!GetLayeredWindowAttributes(tray, &key, &alpha, &flags)) return true;
-    return !((flags & LWA_ALPHA) && alpha == 0);
+// 指定显示器上的系统任务栏此刻是不是真的露出来了。
+// Lume 的隐藏态 = 同时具备 WS_EX_LAYERED | WS_EX_TRANSPARENT 且 alpha == 0；
+// 只要缺少其中任一标记或 alpha != 0，就说明它正显示在屏幕上（原生或已被唤出）。
+bool TaskbarRevealed(HMONITOR targetMonitor) {
+    struct Search {
+        HMONITOR monitor;
+        bool revealed = false;
+    } search{targetMonitor, false};
+    EnumWindows([](HWND tray, LPARAM data) -> BOOL {
+        auto& s = *reinterpret_cast<Search*>(data);
+        wchar_t name[64]{};
+        if (!GetClassNameW(tray, name, 64) ||
+            (wcscmp(name, L"Shell_TrayWnd") != 0 && wcscmp(name, L"Shell_SecondaryTrayWnd") != 0)) {
+            return TRUE;
+        }
+        if (s.monitor && MonitorFromWindow(tray, MONITOR_DEFAULTTONEAREST) != s.monitor) return TRUE;
+        if (!IsWindowVisible(tray)) return TRUE;
+        constexpr LONG_PTR hiddenMask = WS_EX_LAYERED | WS_EX_TRANSPARENT;
+        const LONG_PTR style = GetWindowLongPtrW(tray, GWL_EXSTYLE);
+        if ((style & hiddenMask) != hiddenMask) {
+            s.revealed = true;
+            return FALSE;
+        }
+        COLORREF key = 0; BYTE alpha = 255; DWORD flags = 0;
+        if (!GetLayeredWindowAttributes(tray, &key, &alpha, &flags) ||
+            !((flags & LWA_ALPHA) && alpha == 0)) {
+            s.revealed = true;
+            return FALSE;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&search));
+    return search.revealed;
 }
 constexpr wchar_t GhostClass[] = L"LumeNativeDockDragIcon", PreviewClass[] = L"LumeNativeDockPreview";
 constexpr UINT_PTR PreviewTimer = 0x7c3;
@@ -479,7 +501,13 @@ struct DockWindow::Impl {
         MONITORINFO info{};
         info.cbSize = sizeof(info);
         if (!GetMonitorInfoW(monitor, &info)) return false;
-        if (look.monitor) { info.rcMonitor = look.monitor->bounds; info.rcWork = look.monitor->work; }
+        // Prefer the fresh GetMonitorInfoW work area on real monitors so taskbar
+        // size/auto-hide updates take effect immediately; fall back to look.monitor
+        // only when a synthetic off-screen monitor rect was explicitly injected.
+        if (look.monitor && !EqualRect(&info.rcMonitor, &look.monitor->bounds)) {
+            info.rcMonitor = look.monitor->bounds;
+            info.rcWork = look.monitor->work;
+        }
         UINT dpiX = 96, dpiY = 96;
         monitorDpi = SUCCEEDED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)) && dpiX ? dpiX : 96;
         // The icon size zooms the whole Dock: every DIP below becomes larger.
@@ -506,17 +534,23 @@ struct DockWindow::Impl {
         const LONG offset = MulDiv(look.bottomOffset, static_cast<int>(monitorDpi), 96);
         switch (look.edge) {
         case dock::Edge::Top:
+            taskbarRevealed = false;
             overlayOrigin = {along, std::min(info.rcWork.top + offset, std::max(info.rcWork.top, info.rcWork.bottom - height)) - flippedDepth};
             break;
         case dock::Edge::Left:
+            taskbarRevealed = false;
             overlayOrigin = {std::min(info.rcWork.left + offset, std::max(info.rcWork.left, info.rcWork.right - height)) - flippedDepth, along};
             break;
-        case dock::Edge::Right: overlayOrigin = {std::max(info.rcWork.left, info.rcWork.right - height - offset), along}; break;
+        case dock::Edge::Right:
+            taskbarRevealed = false;
+            overlayOrigin = {std::max(info.rcWork.left, info.rcWork.right - height - offset), along};
+            break;
         // 贴底：任务栏由 Lume 全隐藏时，工作区仍为它预留高度，所以以屏幕底边为基准；
         // 一旦任务栏真的显示出来（原生模式或唤出），把 Dock 抬到工作区底边避让，
         // 否则会被任务栏盖住、点击也落到任务栏上。
         default: {
-            const int bottom = TaskbarRevealed() ? info.rcWork.bottom : info.rcMonitor.bottom;
+            taskbarRevealed = TaskbarRevealed(monitor);
+            const int bottom = taskbarRevealed ? info.rcWork.bottom : info.rcMonitor.bottom;
             overlayOrigin = {along, std::max(info.rcMonitor.top, bottom - height - offset)};
             break;
         }
@@ -1533,8 +1567,13 @@ struct DockWindow::Impl {
         }
         switch (message) {
         case WM_TIMER:
-            if (w == TaskbarWatchTimer && self->visible) {
-                const bool revealed = TaskbarRevealed();
+            if (w == TaskbarWatchTimer) {
+                if (!self->visible || self->desktopLayer.Covered() ||
+                    self->look.edge != dock::Edge::Bottom || self->dragged != None) return 0;
+                const auto monitor = self->look.monitor
+                    ? MonitorFromRect(&self->look.monitor->bounds, MONITOR_DEFAULTTONEAREST)
+                    : MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+                const bool revealed = TaskbarRevealed(monitor);
                 if (revealed != self->taskbarRevealed) {
                     self->taskbarRevealed = revealed;
                     if (self->Position() && self->Paint()) self->RestackVisible();

@@ -4,11 +4,14 @@
 #include <bcrypt.h>
 #include <shellapi.h>
 #include <objbase.h>
+#include <wintrust.h>
+#include <softpub.h>
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <string_view>
 #include <utility>
 #include <filesystem>
 #include <fstream>
@@ -102,14 +105,15 @@ public:
         if (verification_) return {{}, "update-verification"};
         try {
             const auto deadline = Clock::now() + std::chrono::seconds(15);
-            InternetHandle session(WinHttpOpen(L"LumeNative/1.8.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            InternetHandle session(WinHttpOpen(L"LumeNative/1.8.3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC));
             if (!session.value || !WinHttpSetTimeouts(session.value, 5000, 5000, 5000, 5000))
                 return {{}, "update-network"};
-            // No caller-supplied URLs and no redirects, even to other official hosts.
-            InternetHandle connection(WinHttpConnect(session.value, L"lumedesktop.com", INTERNET_DEFAULT_HTTPS_PORT, 0));
+            // Pin to this fork's repository manifest and disable redirects so upstream
+            // releases cannot silently overwrite this fork.
+            InternetHandle connection(WinHttpConnect(session.value, L"raw.githubusercontent.com", INTERNET_DEFAULT_HTTPS_PORT, 0));
             if (!connection.value) return {{}, "update-network"};
-            Request request(WinHttpOpenRequest(connection.value, L"GET", L"/updates.json", nullptr,
+            Request request(WinHttpOpenRequest(connection.value, L"GET", L"/hl243163-rgb/Lumedesktop/main/updates.json", nullptr,
                 WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
             if (!request.Attach()) return {{}, "update-network"};
             DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
@@ -209,6 +213,52 @@ bool CheckFile(HANDLE file, const ManifestResult& release) {
     const auto actual = hash.Finish();
     return actual.size() == 64 && actual == expected;
 }
+bool VerifyFileSignature(HANDLE file, const std::wstring& path) {
+    if (file == INVALID_HANDLE_VALUE || path.empty()) return false;
+    WINTRUST_FILE_INFO fileInfo{};
+    fileInfo.cbStruct = sizeof(fileInfo);
+    fileInfo.pcwszFilePath = path.c_str();
+    fileInfo.hFile = file;
+
+    GUID policyGuid = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    WINTRUST_DATA trustData{};
+    trustData.cbStruct = sizeof(trustData);
+    trustData.dwUIChoice = WTD_UI_NONE;
+    trustData.fdwRevocationChecks = WTD_REVOKE_WHOLECHAIN;
+    trustData.dwUnionChoice = WTD_CHOICE_FILE;
+    trustData.pFile = &fileInfo;
+    trustData.dwStateAction = WTD_STATEACTION_VERIFY;
+    trustData.dwProvFlags = WTD_SAFER_FLAG;
+
+    const LONG status = WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &policyGuid, &trustData);
+    trustData.dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust(static_cast<HWND>(INVALID_HANDLE_VALUE), &policyGuid, &trustData);
+    return status == ERROR_SUCCESS;
+}
+
+std::wstring BuildInstallerArguments(std::wstring_view installDirectory) {
+    if (installDirectory.empty()) return {};
+    for (const wchar_t ch : installDirectory) {
+        if (ch < 32 || ch == L'"') return {};
+    }
+    std::wstring dir(installDirectory);
+    if (!std::filesystem::path(dir).is_absolute()) return {};
+    // Strip trailing slashes except drive roots like "C:\".
+    while (dir.size() > 1 && (dir.back() == L'\\' || dir.back() == L'/')) {
+        if (dir.size() == 3 && dir[1] == L':') {
+            dir[2] = L'\\';
+            break;
+        }
+        dir.pop_back();
+    }
+    // If a trailing backslash remains (drive root "C:\"), escape it so it cannot
+    // escape the closing quote of /DIR="...".
+    std::size_t trailingSlashes = 0;
+    for (auto it = dir.rbegin(); it != dir.rend() && *it == L'\\'; ++it) ++trailingSlashes;
+    if (trailingSlashes) dir.append(trailingSlashes, L'\\');
+    return L"/SILENT /NORESTART /LUMEUPDATE=1 /DIR=\"" + dir + L"\"";
+}
+
 class UpdateInstaller final : public IUpdateInstaller {
     bool verification_;
     std::filesystem::path directory_, prepared_;
@@ -253,7 +303,7 @@ public:
             const std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
             std::wstring path(parts.lpszUrlPath, parts.dwUrlPathLength);
             if (parts.dwExtraInfoLength) path.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
-            InternetHandle session(WinHttpOpen(L"LumeNativeUpdate/1.8.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            InternetHandle session(WinHttpOpen(L"LumeNativeUpdate/1.8.3", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                 WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC));
             if (!session.value || !WinHttpSetTimeouts(session.value, 5000, 10000, 15000, 15000)) return {{}, "update-network"};
             InternetHandle connection(WinHttpConnect(session.value, host.c_str(), parts.nPort, 0));
@@ -310,14 +360,14 @@ public:
     }
     std::string Launch(const PreparedUpdate& update, const ManifestResult& release, const std::wstring& installDirectory) override {
         if (verification_) return "update-verification";
-        if (!update.error.empty() || prepared_.empty() || update.path != prepared_.wstring() ||
-            installDirectory.empty() || installDirectory.find(L'"') != std::wstring::npos ||
-            !std::filesystem::path(installDirectory).is_absolute()) return "update-installer";
+        if (!update.error.empty() || prepared_.empty() || update.path != prepared_.wstring()) return "update-installer";
+        const std::wstring arguments = BuildInstallerArguments(installDirectory);
+        if (arguments.empty()) return "update-installer";
         NativeFile file;
         // Deny writes/deletes until ShellExecute has accepted this exact verified file.
         file.value = CreateFileW(prepared_.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file.value == INVALID_HANDLE_VALUE || !CheckFile(file.value, release)) return "update-checksum";
-        const std::wstring arguments = L"/SILENT /NORESTART /LUMEUPDATE=1 /DIR=\"" + installDirectory + L"\"";
+        if (!VerifyFileSignature(file.value, prepared_.wstring())) return "update-signature";
         const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         SHELLEXECUTEINFOW info{}; info.cbSize = sizeof(info); info.fMask = SEE_MASK_NOCLOSEPROCESS;
         info.lpVerb = L"open"; info.lpFile = update.path.c_str(); info.lpParameters = arguments.c_str();
@@ -343,5 +393,13 @@ bool VerifyApplicationUpdateFile(const std::wstring& path, const application_set
     NativeFile file;
     file.value = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     return file.value != INVALID_HANDLE_VALUE && CheckFile(file.value, release);
+}
+bool VerifyApplicationUpdateSignature(const std::wstring& path) {
+    NativeFile file;
+    file.value = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    return file.value != INVALID_HANDLE_VALUE && VerifyFileSignature(file.value, path);
+}
+std::wstring FormatApplicationUpdateArguments(std::wstring_view installDirectory) {
+    return BuildInstallerArguments(installDirectory);
 }
 }

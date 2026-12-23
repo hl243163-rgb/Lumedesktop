@@ -37,7 +37,21 @@ bool IsOfficialUpdateUrl(std::string_view url) noexcept {
     const auto end = url.find('/', prefix.size());
     if (end == url.npos) return false;
     const auto host = url.substr(prefix.size(), end - prefix.size());
-    return host == "lumedesktop.com" || host == "www.lumedesktop.com" || host == "static.lumedesktop.com";
+    const auto pathWithQuery = url.substr(end);
+    const auto path = pathWithQuery.substr(0, pathWithQuery.find('?'));
+    if (path.find("..") != path.npos) return false;
+    for (std::size_t i = 0; i + 2 < path.size(); ++i) {
+        if (path[i] == '%' && path[i + 1] == '2' && (path[i + 2] == 'e' || path[i + 2] == 'E')) return false;
+    }
+    if (host == "github.com") {
+        constexpr std::string_view releasePrefix = "/hl243163-rgb/Lumedesktop/releases/download/";
+        return path.size() > releasePrefix.size() && path.substr(0, releasePrefix.size()) == releasePrefix;
+    }
+    if (host == "raw.githubusercontent.com") {
+        constexpr std::string_view rawPrefix = "/hl243163-rgb/Lumedesktop/";
+        return path.size() > rawPrefix.size() && path.substr(0, rawPrefix.size()) == rawPrefix;
+    }
+    return false;
 }
 ManifestResult EvaluateManifest(std::string_view body, std::string_view current) noexcept {
     try {

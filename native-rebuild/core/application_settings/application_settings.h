@@ -9,10 +9,10 @@
 #include <vector>
 
 namespace lume::application_settings {
-inline constexpr char CurrentVersion[] = "1.8.2";
+inline constexpr char CurrentVersion[] = "1.8.3";
 inline constexpr char NativeRuntime[] = "native-win32";
 inline constexpr char NativeChannel[] = "native-verification";
-inline constexpr char ManifestUrl[] = "https://lumedesktop.com/updates.json";
+inline constexpr char ManifestUrl[] = "https://raw.githubusercontent.com/hl243163-rgb/Lumedesktop/main/updates.json";
 
 struct Preferences {
     std::string language = "zh-CN";

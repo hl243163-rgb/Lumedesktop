@@ -401,7 +401,7 @@ TransferResult Transfer(std::string urlText, const std::atomic<bool>& cancel, bo
     std::optional<ByteRange> range = std::nullopt) {
     auto url = ParseUrl(urlText, loopback);
     if (!url) return {false, false, 0, 0, "WALLPAPER_DOWNLOAD_URL_INVALID"};
-    Internet session(WinHttpOpen(L"Lume/1.8.1 (Windows wallpaper)",
+    Internet session(WinHttpOpen(L"Lume/1.8.3 (Windows wallpaper)",
         url->local ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC));
     if (!session.value) return {false, true, 0, 0, "WALLPAPER_HTTP_SESSION"};
@@ -513,6 +513,10 @@ TransferResult Resume(const std::string& url, const std::atomic<bool>& cancel, b
     std::uint64_t& position) {
     unsigned stalls = 0;
     for (;;) {
+        if (position > last) {
+            if (position == last + 1) return {!cancel.load(), false, 200, position - first, {}};
+            return {false, false, 0, position - first, "WALLPAPER_SIZE_MISMATCH"};
+        }
         const auto before = position;
         const Sink counted = [&](const unsigned char* bytes, std::size_t size, std::string& error) {
             if (!sink(bytes, size, error)) return false;
@@ -526,6 +530,10 @@ TransferResult Resume(const std::string& url, const std::atomic<bool>& cancel, b
                                   ByteRange{position, last, total});
         result.received = position - first;
         if (result.ok || cancel.load() || !result.retry) return result;
+        if (position > last) {
+            if (position == last + 1) return {!cancel.load(), false, result.status, position - first, {}};
+            return {false, false, result.status, position - first, "WALLPAPER_SIZE_MISMATCH"};
+        }
         stalls = position == before ? stalls + 1 : 0;
         if (stalls >= stallBudget) return result;
         for (unsigned wait = 0; wait < (stalls + 1) * 250 && !cancel.load(); wait += 20)

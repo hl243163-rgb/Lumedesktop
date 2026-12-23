@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <set>
 
 namespace lume::platform::windows::dock_sources {
@@ -31,39 +32,71 @@ std::wstring KnownFolder(REFKNOWNFOLDERID id) {
 bool EndsWithLnk(const std::wstring& path) {
     return path.size() > 4 && _wcsicmp(path.c_str() + path.size() - 4, L".lnk") == 0;
 }
-std::wstring ImagePath(DWORD pid) {
+struct ProcessInfo {
+    std::wstring image;
+    std::uint64_t created = 0;
+};
+ProcessInfo QueryProcessInfo(DWORD pid) {
+    ProcessInfo info;
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!process) return {};
+    if (!process) return info;
+    FILETIME birth{}, exit{}, kernel{}, user{};
+    if (GetProcessTimes(process, &birth, &exit, &kernel, &user)) {
+        info.created = (static_cast<std::uint64_t>(birth.dwHighDateTime) << 32) | birth.dwLowDateTime;
+    }
     std::wstring path(32768, L'\0');
     DWORD size = static_cast<DWORD>(path.size());
-    const bool ok = QueryFullProcessImageNameW(process, 0, path.data(), &size) != FALSE;
-    CloseHandle(process);
-    if (!ok) return {};
-    path.resize(size);
-    return path;
-}
-std::wstring HostedSettings(HWND frame, DWORD hostPid) {
-    if (WindowsSettingsImage().empty()) return {};
-    // A minimized Settings frame retains its AppUserModelID even when Windows
-    // detaches the CoreWindow and suspends the app.
-    Microsoft::WRL::ComPtr<IPropertyStore> properties;
-    if (SUCCEEDED(SHGetPropertyStoreForWindow(frame, IID_PPV_ARGS(&properties)))) {
-        PROPVARIANT id{};
-        const bool settings = SUCCEEDED(properties->GetValue(PKEY_AppUserModel_ID, &id)) &&
-            id.vt == VT_LPWSTR && id.pwszVal && _wcsicmp(id.pwszVal, WindowsSettingsAppId) == 0;
-        PropVariantClear(&id);
-        if (settings) return WindowsSettingsImage();
+    if (QueryFullProcessImageNameW(process, 0, path.data(), &size) != FALSE) {
+        path.resize(size);
+        info.image = std::move(path);
     }
-    struct Search { DWORD host; bool found = false; } search{hostPid};
+    CloseHandle(process);
+    return info;
+}
+const ProcessInfo& CachedProcessInfo(DWORD pid, std::map<DWORD, ProcessInfo>& cache) {
+    auto it = cache.find(pid);
+    if (it == cache.end()) it = cache.emplace(pid, QueryProcessInfo(pid)).first;
+    return it->second;
+}
+std::wstring HostedUwpImage(HWND frame, DWORD hostPid, std::map<DWORD, ProcessInfo>& processes) {
+    if (!WindowsSettingsImage().empty()) {
+        // A minimized Settings frame retains its AppUserModelID even when Windows
+        // detaches the CoreWindow and suspends the app.
+        Microsoft::WRL::ComPtr<IPropertyStore> properties;
+        if (SUCCEEDED(SHGetPropertyStoreForWindow(frame, IID_PPV_ARGS(&properties)))) {
+            PROPVARIANT id{};
+            const bool settings = SUCCEEDED(properties->GetValue(PKEY_AppUserModel_ID, &id)) &&
+                id.vt == VT_LPWSTR && id.pwszVal && _wcsicmp(id.pwszVal, WindowsSettingsAppId) == 0;
+            PropVariantClear(&id);
+            if (settings) return WindowsSettingsImage();
+        }
+    }
+    struct Search {
+        DWORD host;
+        std::map<DWORD, ProcessInfo>* processes;
+        std::wstring coreImage;
+        std::wstring fallbackImage;
+    } search{hostPid, &processes, {}, {}};
     EnumChildWindows(frame, [](HWND child, LPARAM data) -> BOOL {
         auto& result = *reinterpret_cast<Search*>(data);
         DWORD pid = 0;
         GetWindowThreadProcessId(child, &pid);
-        if (!pid || pid == result.host || _wcsicmp(ImagePath(pid).c_str(), WindowsSettingsImage().c_str()) != 0) return TRUE;
-        result.found = true;
-        return FALSE;
+        if (!pid || pid == result.host) return TRUE;
+        const auto& info = CachedProcessInfo(pid, *result.processes);
+        if (info.image.empty() ||
+            _wcsicmp(std::filesystem::path(info.image).filename().c_str(), L"ApplicationFrameHost.exe") == 0) {
+            return TRUE;
+        }
+        wchar_t className[64]{};
+        if (GetClassNameW(child, className, ARRAYSIZE(className)) &&
+            wcscmp(className, L"Windows.UI.Core.CoreWindow") == 0) {
+            result.coreImage = info.image;
+            return FALSE;
+        }
+        if (result.fallbackImage.empty()) result.fallbackImage = info.image;
+        return TRUE;
     }, reinterpret_cast<LPARAM>(&search));
-    return search.found ? WindowsSettingsImage() : std::wstring{};
+    return !search.coreImage.empty() ? search.coreImage : search.fallbackImage;
 }
 std::wstring Description(const std::wstring& path) {
     DWORD ignored = 0;
@@ -170,7 +203,7 @@ void ResolveExplorerLocations(std::vector<Window>& windows) {
     }
 }
 
-// 进程 → 父进程，一次快照给整轮枚举用。
+// 进程 → 父进程，仅在遇到已知界面子进程时按需拍摄一次快照。
 std::map<DWORD, DWORD> ProcessParents() {
     std::map<DWORD, DWORD> parents;
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -184,51 +217,63 @@ std::map<DWORD, DWORD> ProcessParents() {
     return parents;
 }
 
-// 有些程序的主界面跑在子进程里（Steam 的界面进程是 steamwebhelper.exe），
-// 只按窗口所属进程的 exe 归档会让它在 Dock 里对不上自己的固定图标：
-// 图标显示未运行、点击去"启动"一个已经在跑的程序，表现就是点了没反应。
-// 这里把已知助手进程归到它的启动器 exe 上。
-std::wstring LauncherOwner(DWORD pid, const std::wstring& process, const std::map<DWORD, DWORD>& parents) {
+const wchar_t* ExpectedLauncherOwner(const std::wstring& process) {
     static const std::pair<const wchar_t*, const wchar_t*> helpers[] = {
         {L"steamwebhelper.exe", L"steam.exe"},
         {L"epicwebhelper.exe", L"epicgameslauncher.exe"},
     };
     const auto name = std::filesystem::path(process).filename().wstring();
-    const wchar_t* owner = nullptr;
     for (const auto& helper : helpers)
-        if (_wcsicmp(name.c_str(), helper.first) == 0) owner = helper.second;
-    if (!owner) return {};
+        if (_wcsicmp(name.c_str(), helper.first) == 0) return helper.second;
+    return nullptr;
+}
+
+// 有些程序的主界面跑在子进程里（Steam 的界面进程是 steamwebhelper.exe），
+// 只按窗口所属进程的 exe 归档会让它在 Dock 里对不上自己的固定图标：
+// 这里把已知助手进程按父进程链归到启动器 exe 上，并校验 GetProcessTimes
+// 防止父进程退出后 PID 被不相关的新进程复用导致误归属。
+std::wstring LauncherOwner(DWORD pid, const ProcessInfo& childInfo, const wchar_t* owner,
+                           std::optional<std::map<DWORD, DWORD>>& parents,
+                           std::map<DWORD, ProcessInfo>& processes) {
+    if (!owner || !childInfo.created) return {};
+    if (!parents) parents = ProcessParents();
     DWORD current = pid;
+    std::uint64_t currentCreated = childInfo.created;
     for (int depth = 0; depth < 6; ++depth) {
-        const auto parent = parents.find(current);
-        if (parent == parents.end() || !parent->second || parent->second == current) break;
+        const auto parent = parents->find(current);
+        if (parent == parents->end() || !parent->second || parent->second == current) break;
         current = parent->second;
-        const auto parentImage = ImagePath(current);
-        if (parentImage.empty()) continue;
-        if (_wcsicmp(std::filesystem::path(parentImage).filename().c_str(), owner) == 0) return parentImage;
+        const auto& parentInfo = CachedProcessInfo(current, processes);
+        if (parentInfo.image.empty() || !parentInfo.created || parentInfo.created > currentCreated) break;
+        currentCreated = parentInfo.created;
+        if (_wcsicmp(std::filesystem::path(parentInfo.image).filename().c_str(), owner) == 0) return parentInfo.image;
     }
     return {};
 }
 
 std::vector<Window> Windows() {
     std::vector<Window> windows;
-    std::map<DWORD, std::wstring> images;
-    const auto parents = ProcessParents();
-    struct Context { std::vector<Window>* windows; std::map<DWORD, std::wstring>* images;
-                     const std::map<DWORD, DWORD>* parents; } context{&windows, &images, &parents};
+    std::map<DWORD, ProcessInfo> processes;
+    std::optional<std::map<DWORD, DWORD>> parents;
+    struct Context {
+        std::vector<Window>* windows;
+        std::map<DWORD, ProcessInfo>* processes;
+        std::optional<std::map<DWORD, DWORD>>* parents;
+    } context{&windows, &processes, &parents};
     EnumWindows([](HWND window, LPARAM data) -> BOOL {
         auto& state = *reinterpret_cast<Context*>(data);
         if (!TaskbarWindow(window)) return TRUE;
         DWORD pid = 0;
         GetWindowThreadProcessId(window, &pid);
-        auto found = state.images->find(pid);
-        if (found == state.images->end()) found = state.images->emplace(pid, ImagePath(pid)).first;
-        const auto& process = found->second;
+        const auto& info = CachedProcessInfo(pid, *state.processes);
+        const auto& process = info.image;
         const bool hosted = _wcsicmp(std::filesystem::path(process).filename().c_str(), L"ApplicationFrameHost.exe") == 0;
-        std::wstring image = hosted ? HostedSettings(window, pid) : process;
+        std::wstring image = hosted ? HostedUwpImage(window, pid, *state.processes) : process;
         if (!image.empty() && !hosted) {
-            const auto owner = LauncherOwner(pid, process, *state.parents);
-            if (!owner.empty()) image = owner;
+            if (const wchar_t* expected = ExpectedLauncherOwner(process)) {
+                const auto owner = LauncherOwner(pid, info, expected, *state.parents, *state.processes);
+                if (!owner.empty()) image = owner;
+            }
         }
         if (image.empty()) return TRUE;
         const auto normalized = organizer::NormalizeLocalPath(OrganizerUtf8(image));
@@ -373,9 +418,9 @@ std::vector<dock::ProgramWindow> ProgramWindows() { return ProgramWindowsFor({})
 namespace {
 bool BringForward(HWND window, bool animateActivation = false);
 bool MinimizeFromDock(HWND window, bool animate) {
-    // A foreign-thread ShowWindow can minimize without a transition on the window's GUI thread.
+    // A foreign-thread ShowWindow can minimize synchronously and stall the UI/hook thread.
     if (animate && PostMessageW(window, WM_SYSCOMMAND, SC_MINIMIZE, 0)) return true;
-    ShowWindow(window, SW_MINIMIZE);
+    ShowWindowAsync(window, SW_MINIMIZE);
     return true;
 }
 }
@@ -400,34 +445,37 @@ bool BringForward(HWND window, bool animateActivation) {
     HWND target = GetLastActivePopup(window);
     if (!target || !IsWindowVisible(target) || !IsWindowEnabled(target)) target = window;
     if (animateActivation && (IsIconic(window) || IsIconic(target) || GetForegroundWindow() != target)) {
-        // Prepare both minimized and background windows before their native activation.
-        SendMessageTimeoutW(window, dock_animation::ActivatedMessage(), 0, 0, SMTO_ABORTIFHUNG, 200, nullptr);
+        // Keep the notification strictly bounded so the UI thread (which also hosts
+        // WH_MOUSE_LL) can never stall long enough to trigger LowLevelHooksTimeout.
+        SendMessageTimeoutW(window, dock_animation::ActivatedMessage(), 0, 0, SMTO_ABORTIFHUNG, 30, nullptr);
     }
-    const auto restore = [](HWND hwnd) {
+    bool restoreRequested = false;
+    bool restoreAccepted = false;
+    const auto restore = [&](HWND hwnd) {
         if (!IsIconic(hwnd)) return;
-        // 始终先走标题栏那条路（WM_SYSCOMMAND/SC_RESTORE）：程序自己处理还原，
-        // 例如 Steam 这类被最小化钩子寄存到屏幕外的窗口，外部 ShowWindow(SW_RESTORE)
-        // 会被忽略、窗口一直停在 -32000 —— 表现就是"点 Dock 图标打不开"。
-        // Steam 的界面线程经常忙，SMTO_ABORTIFHUNG 会在它处理前放弃；这里等足时间
-        // （SMTO_NORMAL）并重试一次，最后才退回 ShowWindow。
-        for (int attempt = 0; attempt < 2 && IsIconic(hwnd); ++attempt) {
-            SendMessageTimeoutW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0, SMTO_NORMAL, 1200, nullptr);
-            if (!IsIconic(hwnd)) return;
-            ShowWindow(hwnd, SW_RESTORE);
-        }
+        restoreRequested = true;
+        // 异步投递 SC_RESTORE（兼顾 Steam 等被最小化钩子寄存到屏幕外的窗口），
+        // 再配合非阻塞 ShowWindowAsync，避免在装有全局 WH_MOUSE_LL 鼠标钩子的
+        // UI 线程上阻塞数秒导致鼠标卡死或钩子被系统静默卸载。
+        const bool posted = PostMessageW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0) != FALSE;
+        const bool shown = ShowWindowAsync(hwnd, SW_RESTORE) != FALSE;
+        if (posted || shown) restoreAccepted = true;
     };
     restore(window);
     if (target != window) restore(target);
     if (SetForegroundWindow(target) || GetForegroundWindow() == target) return true;
     // The foreground lock can refuse a request that came from the Dock click;
-    // join the input queue of the current foreground thread and retry once.
+    // join the input queue of a responsive foreground thread and retry once.
+    const HWND fgWindow = GetForegroundWindow();
     const DWORD self = GetCurrentThreadId();
-    const DWORD foreground = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
+    const DWORD foreground = fgWindow && !IsHungAppWindow(fgWindow)
+        ? GetWindowThreadProcessId(fgWindow, nullptr) : 0;
     const bool attached = foreground && foreground != self && AttachThreadInput(self, foreground, TRUE);
     BringWindowToTop(target);
     SetForegroundWindow(target);
     if (attached) AttachThreadInput(self, foreground, FALSE);
     if (GetForegroundWindow() == target || GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == window) return true;
+    if (restoreRequested && restoreAccepted) return true;
     return IsWindowVisible(target) && !IsIconic(target) && !IsIconic(window);
 }
 }  // namespace

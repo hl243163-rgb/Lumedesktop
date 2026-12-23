@@ -3,9 +3,9 @@
 # layer any of its sources belong to.
 
 add_executable(LumeLauncher WIN32 apps/launcher/main.cpp platform/windows/lume_app.rc)
-# The launcher forwards to the LumeShell.exe beside it and reports a missing
-# shell with a message box, so it needs user32 on top of the implicit kernel32.
-target_link_libraries(LumeLauncher PRIVATE user32)
+# The launcher forwards to the LumeShell.exe beside it, reads known folders / CLI
+# args, and reports a missing shell with a message box.
+target_link_libraries(LumeLauncher PRIVATE user32 shell32 ole32)
 
 add_executable(LumeShell WIN32 apps/shell/main.cpp platform/windows/lume_app.rc)
 

@@ -19,5 +19,7 @@ std::shared_ptr<application_settings::IStartupRegistration> CreateApplicationSta
 std::shared_ptr<application_settings::IUpdateTransport> CreateApplicationUpdateTransport(bool verification);
 std::shared_ptr<application_settings::IUpdateInstaller> CreateApplicationUpdateInstaller(bool verification);
 bool VerifyApplicationUpdateFile(const std::wstring& path, const application_settings::ManifestResult& release);
+bool VerifyApplicationUpdateSignature(const std::wstring& path);
+std::wstring FormatApplicationUpdateArguments(std::wstring_view installDirectory);
 std::wstring ApplicationSettingsExecutablePath();
 }

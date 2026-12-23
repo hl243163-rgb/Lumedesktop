@@ -12,7 +12,7 @@ using lume::ui::ApplicationSettingsAction;
 namespace windows = lume::platform::windows;
 namespace {
 void Check(bool value, const char* why) { if (!value) throw std::runtime_error(why); }
-const std::string manifest = R"({"version":"1.2.0","runtime":"native-win32","channel":"native-verification","downloadUrl":"https://static.lumedesktop.com/lume/downloads/LumeSetup-1.2.0.exe","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","size":3})";
+const std::string manifest = R"({"version":"1.9.0","runtime":"native-win32","channel":"native-verification","downloadUrl":"https://github.com/hl243163-rgb/Lumedesktop/releases/download/v1.9.0/LumeSetup-1.9.0.exe","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","size":3})";
 struct File final : IPreferencesFile {
     FileRead Read() override { return {ReadStatus::Loaded, EncodePreferences({"en", true, false})}; }
     bool WriteAtomically(const std::string&) override { return true; }
@@ -92,6 +92,16 @@ int main(int argc, char** argv) {
         const auto path = root / "fixture.exe";
         {std::ofstream file(path, std::ios::binary);file << "abc";}
         Check(windows::VerifyApplicationUpdateFile(path.wstring(), release), "valid file passes size and SHA256");
+        Check(!windows::VerifyApplicationUpdateSignature(path.wstring()), "unsigned file is refused by Authenticode check");
+        Check(windows::FormatApplicationUpdateArguments(L"C:\\Lume\\") == L"/SILENT /NORESTART /LUMEUPDATE=1 /DIR=\"C:\\Lume\"",
+              "trailing backslash is stripped before closing /DIR quote");
+        Check(windows::FormatApplicationUpdateArguments(L"C:\\Lume\\\\\\") == L"/SILENT /NORESTART /LUMEUPDATE=1 /DIR=\"C:\\Lume\"",
+              "multiple trailing backslashes are stripped");
+        Check(windows::FormatApplicationUpdateArguments(L"C:\\") == L"/SILENT /NORESTART /LUMEUPDATE=1 /DIR=\"C:\\\\\"",
+              "drive root escapes trailing backslash instead of escaping closing quote");
+        Check(windows::FormatApplicationUpdateArguments(L"C:\\Lume\"evil").empty() &&
+              windows::FormatApplicationUpdateArguments(L"relative\\dir").empty(),
+              "invalid or relative install directories are rejected");
         {std::ofstream file(path, std::ios::binary);file << "abd";}
         Check(!windows::VerifyApplicationUpdateFile(path.wstring(), release), "same-size corruption fails verification");
         {std::ofstream file(path, std::ios::binary);file << "abcd";}

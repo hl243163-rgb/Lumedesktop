@@ -208,24 +208,35 @@ Error WindowsTaskbarPort::Hide(const taskbar::Visibility& original) {
 taskbar::RestoreResult WindowsTaskbarPort::RestoreVisibility(const taskbar::Visibility& original) {
     if (!impl_->paths.allowSystemEffects || !impl_->ownership) return taskbar::RestoreResult::Failed;
     const auto window = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(original.window));
-    if (!IsWindow(window)) return taskbar::RestoreResult::Gone;
-    DWORD pid = 0; GetWindowThreadProcessId(window, &pid);
-    if (pid != original.process) return taskbar::RestoreResult::Gone;
+    if (!IsWindow(window)) {
+        // Explorer 重启后旧 HWND 失效，扫描并还原当前遗留的隐藏任务栏窗口。
+        taskbar_visibility::RepairOrphans();
+        return taskbar::RestoreResult::Gone;
+    }
     taskbar::Appearance current;
-    // A transient query/access failure is not proof that the original taskbar
-    // vanished. Keep its visibility journal until identity can be checked.
-    if (!Identity(window, current)) return taskbar::RestoreResult::Failed;
-    // HWND 复用或 explorer 重启都会让身份 tuple 对不上，但窗口只要还是
-    // 任务栏窗口，就必须把样式还原。以前这里直接报 Gone、顺手删掉隐藏
-    // 记录，任务栏就被永久留在 alpha=0：既点不到，也唤不出来。
+    if (!Identity(window, current)) {
+        DWORD pid = 0; GetWindowThreadProcessId(window, &pid);
+        if (pid != original.process) {
+            // HWND 已被其他非 Explorer 进程复用，先兜底扫描新任务栏再归档旧记录。
+            taskbar_visibility::RepairOrphans();
+            return taskbar::RestoreResult::Gone;
+        }
+        // A transient query/access failure is not proof that the original taskbar
+        // vanished. Keep its visibility journal until identity can be checked.
+        return taskbar::RestoreResult::Failed;
+    }
+    // HWND 复用或 Explorer 重启都会让身份 tuple 对不上，但只要窗口还是
+    // Explorer 任务栏窗口，就必须把样式还原，并顺手兜底修复其他副屏任务栏。
     taskbar::Visibility target = original;
-    if (!taskbar::SameTarget(original, current)) {
+    const bool identityChanged = !taskbar::SameTarget(original, current);
+    if (identityChanged) {
         target.window = current.window;
         target.process = current.process;
         target.processCreated = current.processCreated;
     }
-    return taskbar_visibility::Restore(window, target)
-        ? taskbar::RestoreResult::Restored : taskbar::RestoreResult::Failed;
+    const bool restored = taskbar_visibility::Restore(window, target);
+    if (identityChanged) taskbar_visibility::RepairOrphans();
+    return restored ? taskbar::RestoreResult::Restored : taskbar::RestoreResult::Failed;
 }
 void WindowsTaskbarPort::RepairHidden() {
     if (impl_->paths.allowSystemEffects) taskbar_visibility::RepairOrphans();
