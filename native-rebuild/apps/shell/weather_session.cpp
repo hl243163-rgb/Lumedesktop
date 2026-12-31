@@ -1,16 +1,22 @@
 #include "apps/shell/weather_session.h"
+#include "core/weather/weather_geocoder.h"
 #include "platform/windows/local_settings_file_store.h"
 #include "platform/windows/weather/weather_backend.h"
+#include "platform/windows/weather/weather_http.h"
+#include "platform/windows/weather/weather_timezone.h"
 #include "platform/windows/weather/weather_view.h"
 #include "platform/windows/weather/weather_tooltip.h"
 #include "platform/windows/widget_ui/native_widget_window.h"
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
 #include "vendor/nlohmann/json.hpp"
 #include <shellapi.h>
-#include <optional>
-#include <string>
 #include <atomic>
 #include <filesystem>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
 #include <utility>
 
 namespace lume::shell {
@@ -90,6 +96,11 @@ struct WeatherSession::Impl {
             {"loading",reading.loading},{"weatherError",DataError(reading.error)},{"cacheWriteFailed",reading.cacheWriteFailed},
             {"hasWeather",reading.snapshot.has_value()},{"systemLocation",SystemLocationAccess()}
         };
+        if(reading.snapshot&&!reading.snapshot->cityName.empty()){
+            value["cityName"]=reading.snapshot->cityName;
+        }else if(const auto named=weather::NamedLocation(prefs.city);named&&!named->name.empty()){
+            value["cityName"]=named->name;
+        }
         if(reading.snapshot){
             const auto& data=*reading.snapshot;
             value["source"]=data.source==weather::Source::Qweather?"qweather":"met-norway";
@@ -99,6 +110,7 @@ struct WeatherSession::Impl {
         return WeatherText(value.dump());
     }
     bool Running()const{return window.Handle()!=nullptr&&worker.Running();}
+    static constexpr UINT kSearchResultMessage = WM_APP + 2;
     static LRESULT CALLBACK Dispatch(HWND hwnd,UINT message,WPARAM w,LPARAM l){
         auto* self=reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
         if(message==WM_NCCREATE){
@@ -106,7 +118,20 @@ struct WeatherSession::Impl {
             SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));
         }
         if(self&&message==NativeWidgetWindow::UpdateMessage){self->Updated();return 0;}
+        if(self&&message==kSearchResultMessage){self->DeliverSearchResult();return 0;}
         return DefWindowProcW(hwnd,message,w,l);
+    }
+    void DeliverSearchResult(){
+        if(stopped)return;
+        std::wstring reply;
+        std::function<void(std::wstring)> callback;
+        {
+            std::lock_guard lock(searchMutex);
+            reply=std::move(pendingSearchReply);
+            pendingSearchReply.clear();
+            callback=searchCallback;
+        }
+        if(!reply.empty()&&callback)callback(std::move(reply));
     }
     bool EnsureReceiver(){
         if(receiver)return true;
@@ -117,7 +142,16 @@ struct WeatherSession::Impl {
         return receiver!=nullptr;
     }
     void StopWidget(){tooltip.Stop();window.Stop();}
+    void StopSearch(){
+        if(searchCancel)searchCancel->Cancel();
+        if(searchThread.joinable())searchThread.join();
+        searchCancel.reset();
+        std::lock_guard lock(searchMutex);
+        pendingSearchReply.clear();
+        searchCallback={};
+    }
     void StopRuntime(){
+        StopSearch();
         target=nullptr;worker.Stop();pending=false;
         const auto hwnd=receiver;MSG message{};
         if(hwnd)while(PeekMessageW(&message,hwnd,NativeWidgetWindow::UpdateMessage,NativeWidgetWindow::UpdateMessage,PM_REMOVE)){}
@@ -173,16 +207,79 @@ struct WeatherSession::Impl {
     }
     void Refresh(){
         if(stopped||applying||(!window.Handle()&&!sharedConsumer))return;
-        // The old city selector is no longer exposed. An explicit refresh is
-        // also the escape from a saved fixed city, without resetting appearance.
-        if(prefs.city!="auto"){
-            auto next=prefs;next.city="auto";
-            if(!Apply(std::move(next))){if(notify)notify(State(),true);return;}
-        }
+        // Preserve any user-selected city on manual refresh; only reset to auto via WeatherReset.
         // Also permits recovery if backend construction failed asynchronously.
         if(!worker.Running()&&!worker.Start(runtimeCity))return;
         worker.Refresh();reading=worker.Latest();tooltip.Update(reading);window.Paint();
         if(notify)notify(State(),false);
+    }
+    static std::string WideToUtf8(std::wstring_view text){
+        if(text.empty())return {};
+        const int bytes=WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),nullptr,0,nullptr,nullptr);
+        if(bytes<=0)return {};
+        std::string out(static_cast<std::size_t>(bytes),'\0');
+        WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),out.data(),bytes,nullptr,nullptr);
+        return out;
+    }
+    std::optional<std::wstring> HandleApplicationCommand(std::wstring_view message,
+        std::function<void(std::wstring)> onSearchResult){
+        if(stopped||applying||message.empty()||message.size()>2048)return {};
+        try{
+            const auto utf8=WideToUtf8(message);
+            if(utf8.empty())return {};
+            const auto json=nlohmann::json::parse(utf8,nullptr,false);
+            if(!json.is_object()||json.value("version",0)!=1||json.value("scope",std::string{})!="weather")return {};
+            const auto action=json.value("action",std::string{});
+            if(action=="setCity"){
+                if(!json.contains("value")||!json["value"].is_string())return {};
+                const auto city=json["value"].get<std::string>();
+                if(!weather::ValidCity(city))return {};
+                auto next=prefs;next.city=city;
+                const bool saved=Apply(std::move(next));
+                if(saved&&window.Handle())window.Paint();
+                return State(true,saved);
+            }
+            if(action=="searchCity"){
+                if(!json.contains("query")||!json["query"].is_string()||
+                   !json.contains("requestId")||!json["requestId"].is_number_unsigned())return {};
+                const auto query=json["query"].get<std::string>();
+                const auto requestId=json["requestId"].get<std::uint64_t>();
+                if(query.empty()||query.size()>96)return {};
+                if(!EnsureReceiver())return {};
+                StopSearch();
+                auto cancel=std::make_shared<weather::Cancellation>();
+                searchCancel=cancel;
+                {
+                    std::lock_guard lock(searchMutex);
+                    searchCallback=std::move(onSearchResult);
+                }
+                const HWND sink=receiver;
+                searchThread=std::thread([this,cancel,sink,requestId,query]{
+                    WeatherHttp http;
+                    WeatherTimezone tz;
+                    const auto result=weather::SearchWeatherCities(
+                        [&](const weather::HttpRequest& req,const weather::Cancellation& c){return http.Get(req,c);},
+                        query,*cancel,tz.SystemZone());
+                    if(cancel->Cancelled())return;
+                    nlohmann::json items=nlohmann::json::array();
+                    for(const auto& m:result.matches){
+                        items.push_back({{"id",m.id},{"name",m.name},{"region",m.region},{"country",m.country}});
+                    }
+                    nlohmann::json reply{
+                        {"version",1},{"type","weather-city-results"},{"requestId",requestId},
+                        {"query",query},{"results",std::move(items)},{"error",result.error}
+                    };
+                    {
+                        std::lock_guard lock(searchMutex);
+                        if(cancel->Cancelled())return;
+                        pendingSearchReply=WeatherText(reply.dump());
+                    }
+                    PostMessageW(sink,kSearchResultMessage,0,0);
+                });
+                return std::wstring{};
+            }
+        }catch(...){}
+        return {};
     }
     std::optional<std::wstring> HandlePage(ui::PageCommand command){
         if(stopped||applying)return {};
@@ -270,6 +367,11 @@ struct WeatherSession::Impl {
     std::string runtimeCity,error;WeatherReading reading;
     bool stopped=false,applying=false,sharedConsumer=false;
     std::atomic<HWND> target{nullptr};std::atomic<bool> pending{false};
+    std::shared_ptr<weather::Cancellation> searchCancel;
+    std::thread searchThread;
+    std::mutex searchMutex;
+    std::wstring pendingSearchReply;
+    std::function<void(std::wstring)> searchCallback;
     WeatherTooltip tooltip;NativeWidgetWindow window;WeatherWorker worker;
 };
 WeatherSession::WeatherSession(HINSTANCE instance,std::string path,Notify notify,std::function<void()> settings,
@@ -282,6 +384,8 @@ void WeatherSession::SetCreateHandler(std::function<void()> handler){impl_->crea
 void WeatherSession::SetGlassScope(uint32_t scope){impl_->window.SetGlassScope(scope);}
 bool WeatherSession::SetSharedConsumer(bool active){return impl_->SetSharedConsumer(active);}
 std::optional<std::wstring> WeatherSession::HandlePage(ui::PageCommand command){return impl_->HandlePage(command);}
+std::optional<std::wstring> WeatherSession::HandleApplicationCommand(std::wstring_view message,
+    std::function<void(std::wstring)> onSearchResult){return impl_->HandleApplicationCommand(message,std::move(onSearchResult));}
 std::wstring WeatherSession::State()const{return impl_->State();}
 void WeatherSession::Shutdown(){impl_->Shutdown();}
 bool WeatherSession::Running()const{return impl_->Running();}

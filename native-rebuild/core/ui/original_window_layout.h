@@ -9,6 +9,10 @@ struct PageBounds {
     int height;
 };
 
+inline constexpr int kMinInterfaceScale = 50;
+inline constexpr int kDefaultInterfaceScale = 75;
+inline constexpr int kMaxInterfaceScale = 150;
+
 // All coordinates and sizes are device-independent pixels (DIP).
 PageBounds CalculateOriginalWindowBounds(PageBounds workArea) noexcept;
 double CalculateOriginalZoom(int widthDip, int heightDip) noexcept;
@@ -18,6 +22,10 @@ double CalculateOriginalZoom(int widthDip, int heightDip) noexcept;
 PageBounds CalculateManagerWindowBounds(PageBounds workArea) noexcept;
 // Scale the existing layout around its top-left, preserving its logical canvas.
 PageBounds ScaleManagerWindowBounds(PageBounds baseline, int percent) noexcept;
+// Scale the manager window up to 150% while clamping dimensions and origin to
+// the monitor work area so high scales enlarge UI without pushing off-screen.
+PageBounds FitScaledManagerWindowBounds(PageBounds currentWindow, PageBounds baselineSize,
+                                        PageBounds workArea, int percent) noexcept;
 double CalculateManagerZoom(int baselineWidthDip, int baselineHeightDip, int percent) noexcept;
 
 // Restore a saved physical-pixel rectangle relative to the current work area.

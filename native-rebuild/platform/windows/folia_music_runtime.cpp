@@ -154,6 +154,12 @@ struct FoliaMusicRuntime::Impl {
         Close();
         std::filesystem::path directory;
         try { directory = EnsureFoliaRuntime(ExecutableDirectory(), root, cancelled); }
+        catch (const std::runtime_error& err) {
+            music::auth::CheckCancelled(cancelled);
+            const std::string_view code = err.what();
+            if (code == "runtime-descriptor-missing" || code == "runtime-descriptor-invalid") throw;
+            throw std::runtime_error("runtime-download");
+        }
         catch (...) { music::auth::CheckCancelled(cancelled); throw std::runtime_error("runtime-download"); }
         const auto executable = directory / L"LumeMusicProviderHost.exe";
         const auto script = directory / L"main.cjs";
@@ -282,6 +288,12 @@ void FoliaMusicRuntime::Prepare(const music::auth::Cancelled& cancelled,
     while (!lock.try_lock_for(std::chrono::milliseconds(20))) music::auth::CheckCancelled(stop);
     music::auth::CheckCancelled(stop);
     try { EnsureFoliaRuntime(ExecutableDirectory(), impl_->root, stop, phase); }
+    catch (const std::runtime_error& err) {
+        music::auth::CheckCancelled(stop);
+        const std::string_view code = err.what();
+        if (code == "runtime-descriptor-missing" || code == "runtime-descriptor-invalid") throw;
+        throw std::runtime_error("runtime-download");
+    }
     catch (...) { music::auth::CheckCancelled(stop); throw std::runtime_error("runtime-download"); }
 }
 bool FoliaMusicRuntime::SourceAllowed(std::string_view value) const {

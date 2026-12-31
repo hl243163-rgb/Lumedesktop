@@ -1,4 +1,4 @@
-# Lume Desktop 1.8.3
+# Lume Desktop 1.8.4
 
 > 把 Windows 桌面收拾成自己喜欢的样子：壁纸、组件、任务栏、Dock、启动台、灵动岛、音乐，全在一个客户端里。
 
@@ -16,7 +16,7 @@
 
 Lume 是一个 Windows 桌面美化客户端：原生 Win32 + WebView2 界面，自带一套桌面小组件、任务栏接管、Dock 与启动台，以及一个内置音乐播放器。它不替换资源管理器，而是在桌面上叠一层自己的窗口，随时可以退出还原。
 
-当前版本 **1.8.3**（Windows 10/11 x64）。
+当前版本 **1.8.4**（Windows 10/11 x64）。
 
 ## 功能
 
@@ -27,7 +27,7 @@ Lume 是一个 Windows 桌面美化客户端：原生 Win32 + WebView2 界面，
 | 时钟 | 数字时钟，可换字体与配色 |
 | 日历 | 月历 + 农历，支持翻月 |
 | 黄历（Almanac） | 农历日期、宜忌 |
-| 天气 | 实时天气与逐小时预报，自动定位城市 |
+| 天气 | 实时天气与逐小时预报，支持自动定位与手动选择/搜索全球任意城市 |
 | 性能监控 | CPU / 内存 / GPU 占用与网速，环形与条形两种样式 |
 | 音频频谱 | 跟随系统声音的实时频谱 |
 | 今日待办 | 今天要做的事，支持勾选 |
@@ -78,6 +78,16 @@ Lume 是一个 Windows 桌面美化客户端：原生 Win32 + WebView2 界面，
 
 ## 更新记录
 
+### 1.8.4
+
+- **恢复天气城市选择与任意城市搜索（#9）**：天气设置页新增「城市与地区」下拉（41 个常用城市）及「搜索任意城市」（内置离线匹配 + Open-Meteo / Nominatim 地理编码），支持任意国内外城市并安全持久化；修复手动刷新把已选城市重置回 `auto` 的问题；优化自动定位（首次运行多 IP 源分歧不再双双丢弃、直连不可达时回退系统代理并保持国家/时区校验、支持回退 Windows 默认位置）。
+- **界面缩放上限放宽至 150%（#7）**：通用设置中的「缩放比例」由 `50%–75%` 放宽至 `50%–150%`，高缩放下窗口尺寸与位置自动约束在显示器工作区内，不溢出屏幕边缘；修复 DPI 变更与全屏切换时参考基准被压缩的问题，并在 2560×1600 等高分屏上同步支持全屏缩放。
+- **修复灵动岛音乐组件不显示 PotPlayer 等本地播放器（#4）**：系统媒体会话（SMTC）改为枚举全部 `GetSessions()` 并优先选择正在播放的会话，保留手动暂停后的粘性焦点，同步控制目标并增加 `TryTogglePlayPauseAsync` 兜底；修复无 AUMID（「未知应用」）播放器被桌面音乐组件过滤的问题，自动排除 Lume 自身会话。
+- **修复任务栏透明 `0x80070005` 拒绝访问与 `ProgramLog.dll` 崩溃（#2）**：暂存 `taskbar-runtime` 时自动清除下载压缩包继承的 `Zone.Identifier`（Mark of the Web）并为 `ExplorerTAP.dll` 及目录授予 `ALL APPLICATION PACKAGES` (`S-1-15-2-1`) 读取与执行 ACL；启动前主动检测 Lume 管理员提权与普通权限 `explorer.exe` 冲突，避免触发 `ProgramLog.dll` `0xc0000409` 快速失败崩溃；修复 30 秒看门狗误关透明导致 `pendingRecovery` 卡死的缺陷，并在任务栏设置页增加「重试接入」按钮与排查指引。
+- **修复动态壁纸 `MPV_IPC_TIMEOUT` 与便携包缺失解密插件（#6）**：将冷启动 `loadfile`/`Ready` 阶段 IPC 超时从 1.2 秒放宽至 8 秒（总启动上限 20 秒），并将等待循环改为 `MsgWaitForMultipleObjects` 泵送全部线程消息，消除 `--wid` 跨进程同步消息卡顿；修复恢复重试退避计时偏移；CMake 与便携包默认随包打包 `wallpaper-runtime\lume-mpv-stream.dll`。
+- **修复在线音乐 `music-runtime.json` 缺失报错与便携包支持（#5）**：区分「缺少/无效清单 (`runtime-descriptor-missing`)」与真实网络错误，自检同步检查清单文件；下载器支持从本 Fork Release 下载并校验 SHA-256 的 `LumeMusicRuntime-*.zip`，便携包自带完整 `music-runtime.json`。
+- **修复官方壁纸断网恢复后卡黑卡（#8）**：官方目录离线失败后允许再次进入或网络恢复（`online` 事件）自动重试，离线缓存态与失败态均显示「重试」按钮，点击重试同时重新加载全部失败缩略图与首页轮播图，无需重启 Lume。
+
 ### 1.8.3
 
 - **修复任务栏运行时销毁竞态与异常退出恢复**：`TaskbarRuntime::Restore()` 现与 `Shutdown()` 统一串行并等待工作线程退出，消除 UAF 风险；`RestoreVisibility` 在 HWND 失效或 Explorer 重启后主动触发 `RepairOrphans()`；卸载钩子同步兜底还原遗留的透明隐藏任务栏。
@@ -122,7 +132,7 @@ Lume 是一个 Windows 桌面美化客户端：原生 Win32 + WebView2 界面，
 
 ## 下载与安装
 
-1. 到 [Releases](https://github.com/hl243163-rgb/Lumedesktop/releases/latest) 下载 `Lume-1.8.3-win-x64.zip`
+1. 到 [Releases](https://github.com/hl243163-rgb/Lumedesktop/releases/latest) 下载 `Lume-1.8.4-win-x64.zip`
 2. 解压到任意目录（路径带空格也可以）
 3. 运行 `Lume\LumeLauncher.exe`（它只做一件事：把启动转交给同目录的 `LumeShell.exe`，等价于直接运行 `LumeShell.exe`）
 
@@ -130,7 +140,7 @@ Lume 是一个 Windows 桌面美化客户端：原生 Win32 + WebView2 界面，
 
 校验值见 Release 里的 `SHA256SUMS.txt`。
 
-> 便携包不含 `wallpaper-runtime`（mpv）与 `music-runtime`（在线音乐）。需要动态壁纸或在线音乐时，从已安装的 Lume 目录把这两个文件夹复制到解压目录即可。
+> 便携包已内置 `wallpaper-runtime\lume-mpv-stream.dll` 与 `music-runtime.json`（首次使用在线音乐时可自动从本仓库 Release 下载并校验 `LumeMusicRuntime-*.zip`）。如需动态视频壁纸，只需把 Windows x64 版 `mpv.exe` 放入解压目录下的 `wallpaper-runtime\` 即可。
 
 ## 使用要点
 

@@ -5,8 +5,45 @@ import {t} from './localization.js';
 
 export const weatherStyles=()=>[['1',t('样式一','Style 1')],['2',t('样式二','Style 2')],['3',t('样式三','Style 3')],['4',t('样式四','Style 4')]];
 const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['none',t('无材质','No material')]];
-export const weatherCities=[['auto','自动定位'],['beijing','北京'],['shanghai','上海'],['guangzhou','广州'],
-  ['shenzhen','深圳'],['hangzhou','杭州'],['chengdu','成都'],['wuhan','武汉'],['nanjing','南京']];
+export const weatherCities=[
+  ['auto','自动定位'],['beijing','北京'],['shanghai','上海'],['guangzhou','广州'],
+  ['shenzhen','深圳'],['hangzhou','杭州'],['chengdu','成都'],['wuhan','武汉'],['nanjing','南京'],
+  ['tianjin','天津'],['chongqing','重庆'],['xian','西安'],['suzhou','苏州'],['changsha','长沙'],
+  ['zhengzhou','郑州'],['qingdao','青岛'],['dalian','大连'],['xiamen','厦门'],['fuzhou','福州'],
+  ['harbin','哈尔滨'],['shenyang','沈阳'],['changchun','长春'],['kunming','昆明'],['hefei','合肥'],
+  ['jinan','济南'],['ningbo','宁波'],['wuxi','无锡'],['taiyuan','太原'],['shijiazhuang','石家庄'],
+  ['nanchang','南昌'],['nanning','南宁'],['guiyang','贵阳'],['lanzhou','兰州'],['urumqi','乌鲁木齐'],
+  ['haikou','海口'],['hongkong','香港'],['taipei','台北'],['tokyo','东京'],['seoul','首尔'],
+  ['singapore','新加坡'],['london','伦敦'],['newyork','纽约'],
+];
+export function customWeatherCityName(id) {
+  if(typeof id!=='string'||!id.startsWith('custom:'))return '';
+  const first=id.indexOf('|'),second=first>=0?id.indexOf('|',first+1):-1;
+  return second>=0?id.slice(second+1):'';
+}
+function weatherCityOptions(state) {
+  const autoName=state.weather.city==='auto'&&state.weatherData.cityName?state.weatherData.cityName:'';
+  const options=weatherCities.map(([id,label])=>id==='auto'
+    ?[id,autoName?t(`自动定位（${autoName}）`,`Automatic (${autoName})`):t('自动定位','Automatic')]
+    :[id,label]);
+  const current=state.weather.city||'auto';
+  if(current.startsWith('custom:')) {
+    const label=customWeatherCityName(current)||state.weatherData.cityName||t('自定义城市','Custom city');
+    options.splice(1,0,[current,`${label}（${t('已选','Selected')}）`]);
+  }
+  return options;
+}
+function renderCitySearchResults(search,disabled) {
+  if(!search)return '';
+  if(search.loading)return `<div class="weather-city-results__hint">${h(t('正在搜索城市...','Searching cities...'))}</div>`;
+  if(search.error==='network')return `<div class="weather-city-results__hint">${h(t('在线搜索失败，请检查网络或从上方列表选择城市','Online city search failed. Check your network or pick from the list above.'))}</div>`;
+  if(search.query&&!search.results.length)return `<div class="weather-city-results__hint">${h(t('未找到匹配城市，可尝试输入市/区中文名或拼音','No matching cities found. Try a Chinese city name or pinyin.'))}</div>`;
+  if(!search.results.length)return '';
+  return search.results.map(item=>{
+    const meta=[item.region,item.country].filter(Boolean).join(' · ');
+    return `<button type="button" class="weather-city-result" data-weather-pick-city="${h(item.id)}" ${disabled?'disabled':''}><strong>${h(item.name)}</strong>${meta?`<span>${h(meta)}</span>`:''}</button>`;
+  }).join('');
+}
 const locationFailed=state=>state.weather.enabled&&state.weather.city==='auto'&&state.weatherData.error==='location';
 const locationButton=(action,label,hidden=false,disabled=false)=>
   `<button type="button" class="settings-reset-button clock-position-button" data-action="${action}" ${hidden?'hidden':''} ${disabled?'disabled':''}>${h(label)}</button>`;
@@ -24,8 +61,8 @@ export function weatherStatus(state) {
   if(!state.weather.enabled)return '';
   if(state.weatherData.loading)return t('正在获取天气...','Fetching weather...');
   if(locationFailed(state))return state.weatherData.systemLocation==='off'?
-    t('自动定位失败。可开启 Windows 定位后重试。','Automatic location failed. Turn on Windows location and try again.'):
-    t('暂时无法自动定位，请重试。','Automatic location is temporarily unavailable. Try again.');
+    t('自动定位失败。可开启 Windows 定位后重试，或在上方手动选择城市。','Automatic location failed. Turn on Windows location and retry, or select a city above.'):
+    t('暂时无法自动定位，请重试或在上方手动选择城市。','Automatic location is temporarily unavailable. Try again or select a city above.');
   if(state.weatherData.error)return state.weatherData.hasWeather?t('天气更新失败，显示上次天气','Weather update failed. Showing the last available weather.'):t('天气暂不可用，请稍后刷新','Weather is temporarily unavailable. Refresh later.');
   if(state.weatherData.cacheWriteFailed)return t('天气已更新，本地缓存保存失败','Weather updated, but the local cache could not be saved.');
   if(state.weatherMaterialStatus==='transparent-fallback')return t('当前使用兼容材质','Using a compatible material.');
@@ -41,7 +78,11 @@ export function weatherPage(state,tab='settings') {
   const description=t('在桌面显示当前天气。','Display current weather on your desktop.');
   const disabled=state.weatherStatus==='saving',p=state.weather;
   const failed=locationFailed(state);
+  const search=state.weatherCitySearch||{query:'',loading:false,results:[],error:''};
+  const resultsHtml=renderCitySearchResults(search,disabled);
   const body=tab==='settings'?
+    `<div class="setting-row"><label for="weather-city">${t('城市与地区','City & region')}</label>${settingsSelect('weather-city',t('城市与地区','City & region'),p.city||'auto',weatherCityOptions(state),disabled)}</div>`+
+    `<div class="setting-row weather-city-search" data-weather-city-search><label for="weather-city-query">${t('搜索任意城市','Search any city')}</label><div class="weather-city-search__control"><div class="weather-city-search__bar"><input id="weather-city-query" type="search" class="weather-city-search__input" data-weather-city-input value="${h(search.query||'')}" placeholder="${h(t('输入城市名或拼音，如 三亚、大理','Enter city name or pinyin'))}" maxlength="64" ${disabled?'disabled':''}>${locationButton('weather-city-search',t('搜索','Search'),false,disabled||search.loading)}${locationButton('weather-refresh',t('刷新天气','Refresh'),false,disabled||state.weatherData.loading||!p.enabled)}</div><div class="weather-city-results" data-weather-city-results ${resultsHtml?'':'hidden'}>${resultsHtml}</div></div></div>`+
     `<div class="setting-row" data-weather-location-recovery ${failed?'':'hidden'}><label>${t('自动定位','Automatic location')}</label><div class="clock-position">${locationButton('weather-location-settings',t('打开定位设置','Open location settings'),state.weatherData.systemLocation!=='off')}${locationButton('weather-location-retry',t('重试定位','Retry location'),false,disabled||state.weatherData.loading)}</div></div>`+
     `<div class="setting-row"><label for="weather-style">${t('样式','Style')}</label>${settingsSelect('weather-style',t('样式','Style'),p.style||'1',weatherStyles(),disabled)}</div>`+
     `<div class="setting-row"><label for="weather-material">${t('材质设置','Material')}</label>${settingsSelect('weather-material',t('材质设置','Material'),p.material,materials(),disabled)}</div>`+
@@ -57,8 +98,22 @@ export function syncWeatherControls(root,state) {
     button.classList.toggle('checked',state.weather.enabled);
     button.setAttribute('aria-checked',String(state.weather.enabled));button.disabled=disabled;
   });
+  syncSettingsSelect(root,'weather-city',state.weather.city||'auto',weatherCityOptions(state),disabled);
   syncSettingsSelect(root,'weather-style',state.weather.style||'1',weatherStyles(),disabled);
   syncSettingsSelect(root,'weather-material',state.weather.material,materials(),disabled);
+  const search=state.weatherCitySearch||{query:'',loading:false,results:[],error:''};
+  const input=root.querySelector('[data-weather-city-input]');
+  if(input)input.disabled=disabled;
+  const searchBtn=root.querySelector('[data-action="weather-city-search"]');
+  if(searchBtn)searchBtn.disabled=disabled||search.loading;
+  const refreshBtn=root.querySelector('[data-action="weather-refresh"]');
+  if(refreshBtn)refreshBtn.disabled=disabled||state.weatherData.loading||!state.weather.enabled;
+  const results=root.querySelector('[data-weather-city-results]');
+  if(results){
+    const html=renderCitySearchResults(search,disabled);
+    results.innerHTML=html;
+    results.hidden=!html;
+  }
   const recovery=root.querySelector('[data-weather-location-recovery]');
   if(recovery) {
     recovery.hidden=!locationFailed(state);

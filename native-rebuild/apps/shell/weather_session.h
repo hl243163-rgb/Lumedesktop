@@ -21,6 +21,8 @@ public:
     // Whose glass settings and corner radius this widget uses (glass_scope.h).
     void SetGlassScope(uint32_t scope);
     std::optional<std::wstring> HandlePage(ui::PageCommand);
+    std::optional<std::wstring> HandleApplicationCommand(std::wstring_view message,
+        std::function<void(std::wstring)> onSearchResult = {});
     std::wstring State()const;
     void Shutdown();
     bool Running()const;

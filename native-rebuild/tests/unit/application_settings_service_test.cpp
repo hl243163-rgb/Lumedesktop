@@ -589,15 +589,17 @@ int main(int argc, char** argv) {
           "unsupported themes are rejected without writing preferences");
     const auto scaleBytes=scale.file.value.bytes;
     const auto scaleWrites=scale.file.writes;
-    for(const int invalid:{49,76,-1,100})Check(!scale.service.SetInterfaceScale(invalid)&&
+    for(const int invalid:{49,151,-1,200})Check(!scale.service.SetInterfaceScale(invalid)&&
         scale.file.writes==scaleWrites,"reject out-of-range interface scale before writing");
     scale.file.fail=true;
     Check(!scale.service.SetInterfaceScale(75)&&scale.service.State().preferences.interfaceScale==50&&
           scale.file.value.bytes==scaleBytes,"failed scale save retains the confirmed preference");
     scale.file.fail=false;
+    Check(scale.service.SetInterfaceScale(150)&&DecodePreferences(scale.file.value.bytes).preferences.interfaceScale==150,
+          "interface scale supports high-DPI scaling up to 150 percent");
     Check(scale.service.SetInterfaceScale(75)&&DecodePreferences(scale.file.value.bytes).preferences.interfaceScale==75,
           "interface scale can restore the exact current layout");
-    for(const auto* invalid:{"49","76","62.5","true","\"60\"","null","18446744073709551615"}) {
+    for(const auto* invalid:{"49","151","62.5","true","\"60\"","null","18446744073709551615"}) {
         const auto bytes=std::string(R"({"version":4,"language":"en","balancedMode":true,"autostart":false,"wallpaperDirectory":"","interfaceScale":)")+invalid+R"(,"uiTheme":"dark-violet"})";
         Check(!DecodePreferences(bytes).error.empty(),"persisted scale is a bounded integer");
     }

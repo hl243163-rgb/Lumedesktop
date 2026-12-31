@@ -42,6 +42,9 @@ export function createWallpaperPreloader({createImage=()=>new Image(),onSuccess=
         records.delete(key);
       }
     },
+    clearFailed(){
+      for(const [key,record] of records)if(record.status==='failed')records.delete(key);
+    },
     dispose(){this.setVisible(false);records.clear();},
   };
 }

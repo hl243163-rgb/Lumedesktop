@@ -23,7 +23,15 @@ void TimeAndCities() {
     Expect(ParseUtc("2024-02-29T00:00:00Z").has_value(), "leap day accepted");
     Expect(!FormatOffset(std::numeric_limits<Millis>::max(), 480), "time overflow rejected");
     Expect(!ParseLocalMinute("2026-09-17T03:35", 1441), "invalid timezone offset rejected");
-    Expect(Cities().size() == 8 && ValidCity("auto") && !ValidCity("fake"), "original city contract");
+    Expect(Cities().size() >= 30 && ValidCity("auto") && ValidCity("harbin") && !ValidCity("fake"), "expanded city contract");
+    const auto customId = CustomCityId(Location{18.2528, 109.5119, u8"三亚", "Asia/Shanghai"});
+    Expect(!customId.empty() && ValidCity(customId), "custom city id encodes and validates");
+    const auto customLoc = NamedLocation(customId);
+    Expect(customLoc && customLoc->name == u8"三亚" && customLoc->timezone == "Asia/Shanghai" &&
+        std::abs(customLoc->latitude - 18.2528) < 1e-3 && std::abs(customLoc->longitude - 109.5119) < 1e-3,
+        "custom city id roundtrips through NamedLocation");
+    Expect(!ValidCity("custom:91,0|Asia/Shanghai|Bad") && !ValidCity("custom:30,120|Bad Zone|Name"),
+        "invalid custom city ids rejected");
     const auto city = NamedLocation("beijing");
     Expect(city && city->name == u8"北京" && city->latitude == 39.9042 &&
         city->timezone == "Asia/Shanghai", "named city coordinates and zone");

@@ -1,5 +1,5 @@
-﻿版本：1.8.3
+﻿版本：1.8.4
 仓库：https://github.com/hl243163-rgb/Lumedesktop
 上游基线：https://github.com/HloongDev/Lumedesktop（1.1.7 / b232c5d）
 许可协议：AGPL-3.0-only（完整许可与第三方声明见 LICENSE 与 THIRD-PARTY.md）
-更新日期：2026-12-23
+更新日期：2026-12-31

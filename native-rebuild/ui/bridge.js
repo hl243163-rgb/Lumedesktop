@@ -29,7 +29,24 @@ const materials = ["liquid-glass", "frosted-glass", "none"];
 const clockMaterials = ["none", ...materials];
 // The calendar also has an opaque "solid" panel.
 const calendarMaterials = [...materials, "solid"];
-const cities = ["auto","beijing","shanghai","guangzhou","shenzhen","hangzhou","chengdu","wuhan","nanjing"];
+const legacyCities = ["auto","beijing","shanghai","guangzhou","shenzhen","hangzhou","chengdu","wuhan","nanjing"];
+const cities = [...legacyCities,"tianjin","chongqing","xian","suzhou","changsha","zhengzhou","qingdao","dalian",
+  "xiamen","fuzhou","harbin","shenyang","changchun","kunming","hefei","jinan","ningbo","wuxi","taiyuan",
+  "shijiazhuang","nanchang","nanning","guiyang","lanzhou","urumqi","haikou","hongkong","taipei",
+  "tokyo","seoul","singapore","london","newyork"];
+const validCustomWeatherCity = value => {
+  if (typeof value !== "string" || !value.startsWith("custom:") || value.length > 240 || /[\u0000-\u001f\u007f]/u.test(value))
+    return false;
+  const rest = value.slice(7), p1 = rest.indexOf("|"), p2 = p1 >= 0 ? rest.indexOf("|", p1 + 1) : -1;
+  if (p1 <= 0 || p2 <= p1 + 1 || rest.indexOf("|", p2 + 1) !== -1) return false;
+  const coords = rest.slice(0, p1).split(",");
+  if (coords.length !== 2) return false;
+  const lat = Number(coords[0]), lon = Number(coords[1]);
+  const tz = rest.slice(p1 + 1, p2), name = rest.slice(p2 + 1);
+  return Number.isFinite(lat) && lat >= -90 && lat <= 90 && Number.isFinite(lon) && lon >= -180 && lon <= 180 &&
+    tz.length >= 1 && tz.length <= 64 && /^[A-Za-z0-9/_+.-]+$/.test(tz) && name.length >= 1 && name.length <= 120;
+};
+const validWeatherCity = value => cities.includes(value) || validCustomWeatherCity(value);
 const taskbarErrors = ["","load","save","busy","unsupported","missing-payload","payload-integrity","conflict",
   "discover","read-appearance","apply-appearance","read-auto-hide","apply-auto-hide","core-start",
   "core-exited","core-stop","cancelled","recovery","watch","system-effects-disabled","runtime","read-visibility","apply-visibility","framework-install","core-access-denied",
@@ -487,15 +504,28 @@ export function validHostMessage(m) {
     const required=[...widgetKeys,"city","loading","weatherError","cacheWriteFailed","hasWeather","systemLocation","instance","instances"];
     if(!validInstances(m))return false;
     const data=["source","fetchedAt","sourceUpdatedAt","validAt","remainingDay"];
-    if(!exactKeys(m,required,["style",...(m.hasWeather?data:[])]))return false;
+    if(!exactKeys(m,required,["style","cityName",...(m.hasWeather?data:[])]))return false;
     if(m.style!==undefined&&!["1","2","3","4"].includes(m.style))return false;
-    return validWidgetState(m,152) && cities.includes(m.city) &&
+    if(m.cityName!==undefined&&(typeof m.cityName!=="string"||m.cityName.length>240||/[\u0000-\u001f\u007f]/u.test(m.cityName)))return false;
+    return validWidgetState(m,152) && validWeatherCity(m.city) &&
       ["loading","cacheWriteFailed","hasWeather"].every(key=>typeof m[key]==="boolean") &&
       ["","location","unavailable","retry-delayed","cancelled"].includes(m.weatherError) &&
       ["on","off","unknown"].includes(m.systemLocation) &&
       (!m.hasWeather || (data.every(key=>Object.hasOwn(m,key)) &&
         ["qweather","met-norway"].includes(m.source) && typeof m.remainingDay==="boolean" &&
         ["fetchedAt","sourceUpdatedAt","validAt"].every(key=>Number.isSafeInteger(m[key])&&m[key]>=0)));
+  }
+  if (m.type === "weather-city-results") {
+    return exactKeys(m,["version","type","requestId","query","results","error"]) &&
+      integerIn(m.requestId,1,Number.MAX_SAFE_INTEGER) &&
+      typeof m.query==="string" && m.query.length<=96 &&
+      typeof m.error==="string" && ["","invalid","network","cancelled"].includes(m.error) &&
+      Array.isArray(m.results) && m.results.length<=16 &&
+      m.results.every(item=>exactKeys(item,["id","name","region","country"]) &&
+        validWeatherCity(item.id) &&
+        typeof item.name==="string" && item.name.length>0 && item.name.length<=120 &&
+        typeof item.region==="string" && item.region.length<=160 &&
+        typeof item.country==="string" && item.country.length<=120);
   }
   if (m.type === "pomodoro-state") {
     // A strip or a square; the timer's own settings and what it is doing now.
@@ -655,6 +685,25 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
         return false;
       }
     },
+    weather(action, fields = {}) {
+      if (typeof webview?.postMessage !== "function") return false;
+      let payload = null;
+      if (action === "setCity" && exactKeys(fields, ["value"]) && validWeatherCity(fields.value)) {
+        payload = { version: 1, scope: "weather", action: "setCity", value: fields.value };
+      } else if (action === "searchCity" && exactKeys(fields, ["requestId", "query"]) &&
+        integerIn(fields.requestId, 1, Number.MAX_SAFE_INTEGER) &&
+        typeof fields.query === "string" && fields.query.trim().length > 0 && fields.query.length <= 96 &&
+        !/[\u0000-\u001f\u007f]/u.test(fields.query)) {
+        payload = { version: 1, scope: "weather", action: "searchCity", requestId: fields.requestId, query: fields.query.trim() };
+      }
+      if (!payload) return false;
+      try {
+        webview.postMessage(payload);
+        return true;
+      } catch {
+        return false;
+      }
+    },
     wallpaper(action, fields = {}) {
       if (!validWallpaperCommand(action,fields) || typeof webview?.postMessage !== "function") return false;
       try {
@@ -728,7 +777,7 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
             (action==='bottomOffset' && integerIn(value,0,160)) ||
             (action==='iconSpacing' && integerIn(value,4,24)) ||
             (action==='material' && [...materials,'none'].includes(value)))))) ||
-        (kind === 'taskbar' && ((parts.length===2 && action==='reset') ||
+        (kind === 'taskbar' && ((parts.length===2 && ['reset','retry'].includes(action)) ||
           (parts.length===3 && ((['enabled','transparent','autoHide'].includes(action) && typeof value==='boolean') ||
             (action==='hideBehavior' && ['auto-hide','fully-hidden'].includes(value)))))) ||
         (kind === 'minimize' && ((parts.length===2 && action==='reset') ||
@@ -767,7 +816,7 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
             (value==="barGap" && integerIn(parts[3],0,12)))))) ||
         (kind === "weather" && action === "refresh" && parts.length === 2) ||
         (kind === "weather" && action === "location-settings" && parts.length === 2) ||
-        (kind === "weather" && action === "city" && parts.length === 3 && cities.includes(value)) ||
+        (kind === "weather" && action === "city" && parts.length === 3 && legacyCities.includes(value)) ||
         (kind === "weather" && action === "style" && parts.length === 3 && ["1","2","3","4"].includes(value)) ||
         (kind === "organizer" && action === "rename" && parts.length === 2) ||
         (kind === "organizer" && action === "iconScale" && parts.length === 3 && integerIn(value,50,120)) ||

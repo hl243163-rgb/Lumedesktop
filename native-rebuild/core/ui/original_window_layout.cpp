@@ -82,16 +82,41 @@ double CalculateOriginalZoom(int widthDip, int heightDip) noexcept {
 }
 
 PageBounds ScaleManagerWindowBounds(PageBounds baseline, int percent) noexcept {
-    const double ratio = std::clamp(percent, 50, 75) / 75.0;
+    const double ratio = std::clamp(percent, kMinInterfaceScale, kMaxInterfaceScale) / 75.0;
     baseline.width = std::max(1, static_cast<int>(JsRound(baseline.width * ratio)));
     baseline.height = std::max(1, static_cast<int>(JsRound(baseline.height * ratio)));
     return baseline;
 }
 
+PageBounds FitScaledManagerWindowBounds(PageBounds currentWindow, PageBounds baselineSize,
+                                        PageBounds workArea, int percent) noexcept {
+    const int clamped = std::clamp(percent, kMinInterfaceScale, kMaxInterfaceScale);
+    const auto scaled = ScaleManagerWindowBounds({currentWindow.x, currentWindow.y,
+        std::max(1, baselineSize.width), std::max(1, baselineSize.height)}, clamped);
+    if (workArea.width <= 0 || workArea.height <= 0) return scaled;
+    if (clamped <= kDefaultInterfaceScale &&
+        scaled.width <= workArea.width && scaled.height <= workArea.height) {
+        return scaled;
+    }
+    const int width = std::min(scaled.width, workArea.width);
+    const int height = std::min(scaled.height, workArea.height);
+    const int minX = workArea.x;
+    const int maxX = workArea.x + std::max(0, workArea.width - width);
+    const int minY = workArea.y;
+    const int maxY = workArea.y + std::max(0, workArea.height - height);
+    return {
+        std::clamp(currentWindow.x, minX, maxX),
+        std::clamp(currentWindow.y, minY, maxY),
+        width,
+        height,
+    };
+}
+
 double CalculateManagerZoom(int baselineWidthDip, int baselineHeightDip, int percent) noexcept {
     // Clamp before applying the ratio so small screens can scale below the
     // historical 0.5 floor without changing their existing logical layout.
-    return CalculateOriginalZoom(baselineWidthDip, baselineHeightDip) * std::clamp(percent, 50, 75) / 75.0;
+    const double ratio = std::clamp(percent, kMinInterfaceScale, kMaxInterfaceScale) / 75.0;
+    return std::min(CalculateOriginalZoom(baselineWidthDip, baselineHeightDip) * ratio, 3.0);
 }
 
 PageBounds RestoreOriginalWindowBounds(PageBounds savedPixels, PageBounds savedWorkAreaPixels,

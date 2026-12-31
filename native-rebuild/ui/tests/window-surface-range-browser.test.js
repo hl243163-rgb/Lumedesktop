@@ -11,7 +11,7 @@ function nativeFixture({theme}) {
   const listeners=new Set();
   const emit=data=>listeners.forEach(listener=>listener({data}));
   const settings={version:1,type:'app-settings-state',revision:1,language:'zh-CN',uiTheme:theme,
-    interfaceScale:68,balancedMode:true,autostart:false,busy:false,error:'',
+    interfaceScale:122,balancedMode:true,autostart:false,busy:false,error:'',
     update:{status:'idle',version:'',progress:0}};
   const dock={version:1,type:'dock-state',enabled:true,running:true,material:'liquid-glass',
     reflection:true,reflectionRatio:100,reflectionTransparency:42,systemTray:false,
@@ -69,11 +69,11 @@ test('production pages preserve transparent corners and native slider fill at ev
         }
         if(route==='applicationSettings') {
           const range=page.locator('#application-interface-scale');
-          assert.equal(await range.inputValue(),'68');
+          assert.equal(await range.inputValue(),'122');
           assert.equal(await range.evaluate(el=>getComputedStyle(el,'::-webkit-slider-runnable-track').getPropertyValue('--range-progress').trim()),'72%');
           const image=PNG.sync.read(buffer),r=await range.boundingBox(),y=Math.round(r.y+r.height/2);
           const blue=x=>{const i=(y*image.width+Math.round(x))*4;return image.data[i+2]>image.data[i]+30;};
-          assert.ok(blue(r.x+r.width*.62),'68% on the 50..75 range must fill beyond the midpoint');
+          assert.ok(blue(r.x+r.width*.62),'122% on the 50..150 range must fill beyond the midpoint');
           assert.equal(blue(r.x+r.width*.86),false,'unfilled track must remain beyond the thumb');
         }
         if(['applicationSettings','dock'].includes(route)) {

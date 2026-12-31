@@ -359,7 +359,7 @@ try {
   const number=scalePage.locator('#application-interface-scale-number');
   await slider.waitFor({state:'visible'});
   await scalePage.waitForFunction(()=>document.querySelector('#application-interface-scale').getAttribute('aria-disabled')==='false');
-  assert.deepEqual(await slider.evaluate(node=>[node.min,node.max,node.step,node.value]),['50','75','1','75']);
+  assert.deepEqual(await slider.evaluate(node=>[node.min,node.max,node.step,node.value]),['50','150','1','75']);
   assert.deepEqual(await scalePage.evaluate(()=>{
     const language=document.querySelector('[data-setting="language"]').closest('.application-settings__field');
     const startup=language.nextElementSibling;
@@ -373,10 +373,11 @@ try {
   await scalePage.evaluate(()=>{harness.simulateScale=true;harness.commands.length=0;});
   const track=await slider.boundingBox();
   const left=track.x+8,right=track.x+track.width-8,y=track.y+track.height/2;
-  await scalePage.mouse.move(right,y);await scalePage.mouse.down();
+  const thumb75=left+(right-left)*0.25;
+  await scalePage.mouse.move(thumb75,y);await scalePage.mouse.down();
   await scalePage.mouse.move(left+(right-left)*.56,y,{steps:8});
   await scalePage.waitForTimeout(80);
-  assert.equal(await slider.inputValue(),'64','pointer mapping stays stable after the control itself shrinks');
+  assert.equal(await slider.inputValue(),'106','pointer mapping stays stable across the 50-150 range');
   assert.equal(await scalePage.evaluate(()=>harness.commands.filter(c=>c?.action==='interfaceScale').length),0,
     'drag preview does not persist on every frame');
   await scalePage.mouse.move(left,y,{steps:10});await scalePage.mouse.up();

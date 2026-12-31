@@ -46,7 +46,8 @@ std::optional<Provider> ParseProvider(std::string_view name) {
 }
 std::string Error(std::string_view value) {
     for (const auto* allowed : {"network", "timeout", "rate-limited", "service", "expired", "unsupported", "unavailable",
-            "invalid-response", "storage", "signed-out", "busy", "not-found"})
+            "invalid-response", "storage", "signed-out", "busy", "not-found",
+            "runtime-download", "runtime-descriptor-missing", "runtime-descriptor-invalid"})
         if (value == allowed) return allowed;
     return "service";
 }

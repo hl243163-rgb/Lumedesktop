@@ -6,7 +6,7 @@ const text=(value,max=1024)=>typeof value==='string' && value.length<=max && !/[
 const id=value=>text(value,128) && /^[a-zA-Z0-9_.:-]+$/.test(value);
 const reads=['home','explore','playlist','search','favorites','recent'];
 const writes=['like','createPlaylist','addToPlaylist'];
-const errors=['','network','timeout','rate-limited','service','expired','unsupported','unavailable','invalid-response','storage','signed-out','busy','not-found'];
+const errors=['','network','timeout','rate-limited','service','expired','unsupported','unavailable','invalid-response','storage','signed-out','busy','not-found','runtime-download','runtime-descriptor-missing','runtime-descriptor-invalid'];
 const membershipBadges=['qq-green-vip','qq-super-vip','netease-vip','netease-svip','kugou-vip','qishui-vip'];
 const unsafeTrackIds=new Set(['__proto__','constructor','prototype']);
 const connected=account=>account?.status==='signed-in'||!!account?.userId&&['loading','error'].includes(account.status);
@@ -95,6 +95,9 @@ export const musicOnlineError=error=>({
   unsupported:'该平台暂不支持此操作',unavailable:'该内容暂不可用，请重试',
   'invalid-response':'音乐平台返回的数据无法读取',storage:'音乐数据保存失败',
   'signed-out':'请先登录音乐平台',busy:'上一项操作尚未完成','not-found':'当前列表中找不到这首歌曲，请刷新后重试',
+  'runtime-download':'在线音乐组件下载失败，请检查网络后重试',
+  'runtime-descriptor-missing':'程序目录缺少在线音乐组件清单（music-runtime.json），请重新下载完整安装包',
+  'runtime-descriptor-invalid':'在线音乐组件清单（music-runtime.json）校验无效，请重新下载完整安装包',
 })[error]||'';
 
 // Only public list state is retained. The native owner authorizes IDs and resolves media.

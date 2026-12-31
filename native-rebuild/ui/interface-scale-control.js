@@ -5,12 +5,13 @@ export function mountInterfaceScaleControl(field,{onPreview,onCommit}) {
   const slider=field.querySelector('[data-setting-slider]');
   const number=field.querySelector('[data-setting-number]');
   const output=field.querySelector('output');
+  const min=Number(slider.min)||50,max=Number(slider.max)||150,span=Math.max(1,max-min);
   let confirmed=75,shown=75,disabled=true,drag=null,frame=0,lastPreview=null,disposed=false;
-  const valid=value=>Number.isInteger(value)&&value>=50&&value<=75;
+  const valid=value=>Number.isInteger(value)&&value>=min&&value<=max;
   function paint() {
     slider.value=String(shown);number.value=String(shown);output.textContent=`${shown}%`;
     slider.setAttribute('aria-valuetext',`${shown}%`);
-    slider.style.setProperty('--range-progress',`${(shown-50)*4}%`);
+    slider.style.setProperty('--range-progress',`${(shown-min)/span*100}%`);
   }
   function flush() {
     if(frame)view.cancelAnimationFrame(frame);
@@ -37,16 +38,21 @@ export function mountInterfaceScaleControl(field,{onPreview,onCommit}) {
     release();flush();
     if(shown!==confirmed && onCommit(shown)===false)cancel();
   }
-  const pointerValue=event=>Math.max(50,Math.min(75,Math.round(50+
-    (event.clientX*(view.devicePixelRatio||1)-drag.left-drag.grab)/drag.width*25)));
+  const pointerValue=event=>{
+    const dpi=view.devicePixelRatio||1;
+    const screenShift=(typeof view.screenX==='number'?view.screenX-drag.screenX:0)*dpi;
+    return Math.max(min,Math.min(max,Math.round(min+
+      (event.clientX*dpi+screenShift-drag.left-drag.grab)/drag.width*span)));
+  };
   function down(event) {
     if(event.target!==slider||event.button!==0)return;
     if(disabled){event.preventDefault();return;}
     event.preventDefault();slider.focus({preventScroll:true});
     const rect=slider.getBoundingClientRect(),dpi=view.devicePixelRatio||1;
     const left=(rect.left+8)*dpi,width=Math.max(1,(rect.width-16)*dpi);
-    const x=event.clientX*dpi,thumb=left+width*(shown-50)/25;
-    drag={id:event.pointerId,left,width,grab:Math.abs(x-thumb)<=12*dpi?x-thumb:0};
+    const x=event.clientX*dpi,thumb=left+width*(shown-min)/span;
+    drag={id:event.pointerId,left,width,screenX:typeof view.screenX==='number'?view.screenX:0,
+      grab:Math.abs(x-thumb)<=12*dpi?x-thumb:0};
     slider.setPointerCapture(event.pointerId);preview(pointerValue(event));
   }
   function move(event) {

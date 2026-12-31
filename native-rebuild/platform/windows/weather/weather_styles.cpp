@@ -31,7 +31,7 @@ struct Facts {
 Facts FactsFor(const WeatherReading& reading,std::string_view city){
     Facts f;f.data=reading.snapshot?&*reading.snapshot:nullptr;
     f.city=f.data?WeatherText(f.data->cityName):L"当前位置";
-    if(!f.data)for(const auto& item:weather::Cities())if(city==item.id)f.city=WeatherText(item.name);
+    if(!f.data)if(const auto loc=weather::NamedLocation(city))f.city=WeatherText(loc->name);
     f.located=f.data?f.data->cityId=="auto":city=="auto";
     f.temp=(f.data?WeatherTemperature(f.data->temperature):L"--")+L"°";
     f.condition=f.data?WeatherText(f.data->condition):reading.error==weather::ProviderError::None?L"正在获取":L"暂不可用";

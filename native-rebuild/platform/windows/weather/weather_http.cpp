@@ -77,7 +77,8 @@ std::optional<Url> ParseUrl(std::string_view input, bool loopback) {
     } else if (!((url.host == L"api.ip.sb" && path == L"/geoip") ||
         (url.host == L"ipinfo.io" && path == L"/json") ||
         (url.host == L"api-bdc.io" && path == L"/data/reverse-geocode-client") ||
-        (url.host == L"nominatim.openstreetmap.org" && path == L"/reverse"))) return {};
+        (url.host == L"geocoding-api.open-meteo.com" && path == L"/v1/search") ||
+        (url.host == L"nominatim.openstreetmap.org" && (path == L"/reverse" || path == L"/search")))) return {};
     return url;
 }
 // The request context stays alive until HANDLE_CLOSING, the final WinHTTP
@@ -163,7 +164,7 @@ weather::HttpResponse WeatherHttp::Get(const weather::HttpRequest& request, cons
             !request.maxBytes || request.maxBytes > weather::ProviderMaxBytes || request.headers.size() > 16) return {};
         auto url = ParseUrl(request.url, loopback_);
         if (!url) return {};
-        std::wstring userAgent = L"Lume/1.8.3 (Windows desktop weather)";
+        std::wstring userAgent = L"Lume/1.8.4 (Windows desktop weather)";
         std::wstring headers;
         for (const auto& h : request.headers) {
             if (h.first.empty() || h.first.size() > 64 || !Text(h.second) ||
@@ -177,69 +178,82 @@ weather::HttpResponse WeatherHttp::Get(const weather::HttpRequest& request, cons
             headers += Wide(h.first) + L": " + Wide(h.second) + L"\r\n";
         }
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(request.timeoutMs);
-        Handle session(WinHttpOpen(userAgent.c_str(),
-            url->local || request.direct ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC));
-        if (!session.value) return {};
-        WinHttpSetTimeouts(session.value, static_cast<int>(request.timeoutMs), static_cast<int>(request.timeoutMs),
-            static_cast<int>(request.timeoutMs), static_cast<int>(request.timeoutMs));
-        for (int redirects = 0; redirects <= 2; ++redirects) {
-            if (cancel.Cancelled() || std::chrono::steady_clock::now() >= deadline) return {};
-            Handle connection(WinHttpConnect(session.value, url->host.c_str(), url->port, 0));
-            if (!connection.value) return {};
-            Operation operation(WinHttpOpenRequest(connection.value, L"GET", url->path.c_str(), nullptr,
-                WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, url->secure ? WINHTTP_FLAG_SECURE : 0));
-            if (!operation.Get() || !operation.Attach()) return {};
-            DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-            DWORD disabled = WINHTTP_DISABLE_COOKIES;
-            DWORD decompress = WINHTTP_DECOMPRESSION_FLAG_GZIP | WINHTTP_DECOMPRESSION_FLAG_DEFLATE;
-            DWORD autologon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
-            if (!WinHttpSetOption(operation.Get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy)) ||
-                !WinHttpSetOption(operation.Get(), WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled)) ||
-                !WinHttpSetOption(operation.Get(), WINHTTP_OPTION_AUTOLOGON_POLICY, &autologon, sizeof(autologon)) ||
-                !WinHttpSetOption(operation.Get(), WINHTTP_OPTION_DECOMPRESSION, &decompress, sizeof(decompress))) return {};
-            operation.Begin();
-            if (!operation.Await(WinHttpSendRequest(operation.Get(), headers.c_str(), static_cast<DWORD>(headers.size()),
-                WINHTTP_NO_REQUEST_DATA, 0, 0, reinterpret_cast<DWORD_PTR>(&operation)),
-                WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, cancel, deadline)) return {};
-            operation.Begin();
-            if (!operation.Await(WinHttpReceiveResponse(operation.Get(), nullptr),
-                WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE, cancel, deadline)) return {};
-            DWORD status = 0, size = sizeof(status);
-            if (!WinHttpQueryHeaders(operation.Get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX)) return {};
-            if (url->met && (status == 301 || status == 302 || status == 307 || status == 308)) {
-                auto redirect = Header(operation.Get(), WINHTTP_QUERY_LOCATION);
-                if (!redirect.empty() && redirect[0] == '/' && (redirect.size() < 2 || redirect[1] != '/'))
-                    redirect = "https://api.met.no" + redirect;
-                const auto next = ParseUrl(redirect, false);
-                if (!next || !next->met || redirects == 2) return {};
-                url = next; continue;
-            }
-            weather::HttpResponse response;
-            response.status = static_cast<int>(status);
-            response.expires = Header(operation.Get(), WINHTTP_QUERY_EXPIRES);
-            response.lastModified = Header(operation.Get(), WINHTTP_QUERY_LAST_MODIFIED);
-            response.retryAfter = Header(operation.Get(), WINHTTP_QUERY_RETRY_AFTER);
-            if (status != 200 && status != 203) return response;
-            const auto encoding = Header(operation.Get(), WINHTTP_QUERY_CONTENT_ENCODING);
-            if (!encoding.empty() && encoding != "gzip" && encoding != "deflate" && encoding != "identity") return {};
-            // WinHTTP removes encoding and length headers when decompressing.
-            const auto expected = ContentLength(Header(operation.Get(), WINHTTP_QUERY_CONTENT_LENGTH));
-            if (expected && *expected > request.maxBytes && (encoding.empty() || encoding == "identity")) return {};
-            for (;;) {
+        const auto runWithAccess = [&](DWORD accessType) -> weather::HttpResponse {
+            auto currentUrl = url;
+            Handle session(WinHttpOpen(userAgent.c_str(), accessType,
+                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC));
+            if (!session.value) return {};
+            WinHttpSetTimeouts(session.value, static_cast<int>(request.timeoutMs), static_cast<int>(request.timeoutMs),
+                static_cast<int>(request.timeoutMs), static_cast<int>(request.timeoutMs));
+            for (int redirects = 0; redirects <= 2; ++redirects) {
+                if (cancel.Cancelled() || std::chrono::steady_clock::now() >= deadline) return {};
+                Handle connection(WinHttpConnect(session.value, currentUrl->host.c_str(), currentUrl->port, 0));
+                if (!connection.value) return {};
+                Operation operation(WinHttpOpenRequest(connection.value, L"GET", currentUrl->path.c_str(), nullptr,
+                    WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, currentUrl->secure ? WINHTTP_FLAG_SECURE : 0));
+                if (!operation.Get() || !operation.Attach()) return {};
+                DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+                DWORD disabled = WINHTTP_DISABLE_COOKIES;
+                DWORD decompress = WINHTTP_DECOMPRESSION_FLAG_GZIP | WINHTTP_DECOMPRESSION_FLAG_DEFLATE;
+                DWORD autologon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
+                if (!WinHttpSetOption(operation.Get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy)) ||
+                    !WinHttpSetOption(operation.Get(), WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled)) ||
+                    !WinHttpSetOption(operation.Get(), WINHTTP_OPTION_AUTOLOGON_POLICY, &autologon, sizeof(autologon)) ||
+                    !WinHttpSetOption(operation.Get(), WINHTTP_OPTION_DECOMPRESSION, &decompress, sizeof(decompress))) return {};
                 operation.Begin();
-                if (!operation.Await(WinHttpReadData(operation.Get(), operation.buffer.data(),
-                    static_cast<DWORD>(operation.buffer.size()), nullptr),
-                    WINHTTP_CALLBACK_STATUS_READ_COMPLETE, cancel, deadline)) return {};
-                const auto bytes = operation.Bytes();
-                if (!bytes) break;
-                if (bytes > operation.buffer.size() || bytes > request.maxBytes - response.body.size()) return {};
-                response.body.append(operation.buffer.data(), bytes);
+                if (!operation.Await(WinHttpSendRequest(operation.Get(), headers.c_str(), static_cast<DWORD>(headers.size()),
+                    WINHTTP_NO_REQUEST_DATA, 0, 0, reinterpret_cast<DWORD_PTR>(&operation)),
+                    WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, cancel, deadline)) return {};
+                operation.Begin();
+                if (!operation.Await(WinHttpReceiveResponse(operation.Get(), nullptr),
+                    WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE, cancel, deadline)) return {};
+                DWORD status = 0, size = sizeof(status);
+                if (!WinHttpQueryHeaders(operation.Get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                    WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX)) return {};
+                if (currentUrl->met && (status == 301 || status == 302 || status == 307 || status == 308)) {
+                    auto redirect = Header(operation.Get(), WINHTTP_QUERY_LOCATION);
+                    if (!redirect.empty() && redirect[0] == '/' && (redirect.size() < 2 || redirect[1] != '/'))
+                        redirect = "https://api.met.no" + redirect;
+                    const auto next = ParseUrl(redirect, false);
+                    if (!next || !next->met || redirects == 2) return {};
+                    currentUrl = next; continue;
+                }
+                weather::HttpResponse response;
+                response.status = static_cast<int>(status);
+                response.expires = Header(operation.Get(), WINHTTP_QUERY_EXPIRES);
+                response.lastModified = Header(operation.Get(), WINHTTP_QUERY_LAST_MODIFIED);
+                response.retryAfter = Header(operation.Get(), WINHTTP_QUERY_RETRY_AFTER);
+                if (status != 200 && status != 203) return response;
+                const auto encoding = Header(operation.Get(), WINHTTP_QUERY_CONTENT_ENCODING);
+                if (!encoding.empty() && encoding != "gzip" && encoding != "deflate" && encoding != "identity") return {};
+                // WinHTTP removes encoding and length headers when decompressing.
+                const auto expected = ContentLength(Header(operation.Get(), WINHTTP_QUERY_CONTENT_LENGTH));
+                if (expected && *expected > request.maxBytes && (encoding.empty() || encoding == "identity")) return {};
+                for (;;) {
+                    operation.Begin();
+                    if (!operation.Await(WinHttpReadData(operation.Get(), operation.buffer.data(),
+                        static_cast<DWORD>(operation.buffer.size()), nullptr),
+                        WINHTTP_CALLBACK_STATUS_READ_COMPLETE, cancel, deadline)) return {};
+                    const auto bytes = operation.Bytes();
+                    if (!bytes) break;
+                    if (bytes > operation.buffer.size() || bytes > request.maxBytes - response.body.size()) return {};
+                    response.body.append(operation.buffer.data(), bytes);
+                }
+                if (cancel.Cancelled() || (expected && encoding.empty() && response.body.size() != *expected)) return {};
+                return response;
             }
-            if (cancel.Cancelled() || (expected && encoding.empty() && response.body.size() != *expected)) return {};
-            return response;
+            return {};
+        };
+        const DWORD primaryAccess = url->local || request.direct ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+        auto response = runWithAccess(primaryAccess);
+        // Proxy-only corporate/campus networks reject NO_PROXY; retry once via the
+        // system proxy when direct connect received no HTTP status (WeatherLocation
+        // still filters proxy exits by country and timezone).
+        if (response.status == 0 && request.direct && !url->local &&
+            !cancel.Cancelled() && std::chrono::steady_clock::now() < deadline) {
+            response = runWithAccess(WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY);
         }
+        return response;
     } catch (...) {}
     return {};
 }

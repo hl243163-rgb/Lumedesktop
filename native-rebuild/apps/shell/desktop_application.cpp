@@ -294,7 +294,7 @@ struct DesktopApplication::State {
     // Music from another player, for its minimized window in the Dock.
     std::optional<NowPlaying> NowPlayingCover() {
         const auto media=systemMedia.Snapshot();
-        if(!media||media->app.empty()||media->artwork.empty())return std::nullopt;
+        if(!media||media->app.empty()||media->app=="smtc:unknown"||media->artwork.empty())return std::nullopt;
         if(media->artwork!=dockCoverKey){dockCoverKey=media->artwork;dockCover=platform::windows::DecodeMediaArtwork(dockCoverKey);}
         if(!dockCover)return std::nullopt;
         return NowPlaying{media->app,dockCover};
@@ -607,6 +607,9 @@ struct DesktopApplication::State {
                 } else if(const auto reply=applicationSettings.HandlePage(*command,window.Handle()))Post(*reply);
             } else if(const auto rename=ui::ParseOrganizerRenamePageJson(message)) {
                 if(const auto reply=organizer.RenameFromPage(*rename)){Post(*reply);Wake();}
+            } else if(const auto weatherReply=weather.Selected().HandleApplicationCommand(message,
+                [this](std::wstring reply){if(!exiting)Post(reply);})) {
+                if(!weatherReply->empty()){Post(weather.TagState(*weatherReply));Wake();}
             } else if(const auto accountCommand=ui::ParseAccountPageJson(message))account.HandlePage(*accountCommand,window.Handle());
             else if(const auto notificationReply=dynamicIsland.HandleNotifications(message)){
                 Post(*notificationReply);updateNotifications.Wake();

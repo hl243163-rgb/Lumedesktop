@@ -1019,9 +1019,11 @@ struct WallpaperSession::Impl {
                 }
                 const bool desktop=errors[pref.display]=="MPV_DESKTOP_NOT_READY"&&GetTickCount64()<desktopWaitUntil;
                 if(GetTickCount64()>=retryAfter[pref.display]) {
-                    if(desktop)retryAfter[pref.display]=GetTickCount64()+DesktopRetryMs;
-                    else RecoveryAttempt(pref.display,GetTickCount64());
                     StartPlayback(pref);changed=true;
+                    if(!controller->IsRunning(pref.display)) {
+                        if(desktop)retryAfter[pref.display]=GetTickCount64()+DesktopRetryMs;
+                        else RecoveryAttempt(pref.display,GetTickCount64());
+                    }
                 }
                 continue;
             }
@@ -1029,9 +1031,9 @@ struct WallpaperSession::Impl {
                 errors[pref.display]=controller->LastError();changed=true;
                 healthySince.erase(pref.display);
                 if(GetTickCount64()>=retryAfter[pref.display]) {
-                    RecoveryAttempt(pref.display,GetTickCount64());
                     diag::Log("wallpaper","display "+std::to_string(pref.display)+" playback recovery: "+errors[pref.display]);
                     controller->Stop(pref.display);StartPlayback(pref);
+                    if(!controller->IsRunning(pref.display))RecoveryAttempt(pref.display,GetTickCount64());
                 }
                 continue;
             }

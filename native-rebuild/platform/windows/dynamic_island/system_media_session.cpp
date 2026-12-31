@@ -1,8 +1,10 @@
 #include "platform/windows/dynamic_island/system_media_session.h"
+#include "platform/windows/dynamic_island/media_session_selector.h"
 #include "platform/windows/dynamic_island/media_timeline.h"
 #include <windows.h>
 #include <winrt/base.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Media.Control.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <wincrypt.h>
@@ -72,7 +74,7 @@ struct SystemMediaSession::Impl {
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
         {
             GlobalSystemMediaTransportControlsSessionManager manager{nullptr};
-            GlobalSystemMediaTransportControlsSession session{nullptr};
+            std::wstring stickyKey;
             std::wstring artworkKey;
             std::string artwork;
             for (;;) {
@@ -83,19 +85,40 @@ struct SystemMediaSession::Impl {
                     wake.wait_for(lock, interval, [this] { return stop || !controls.empty(); });
                     if (stop) break;
                     pending.swap(controls);
-                    if (pending.empty() && GetTickCount64() - requested > 3000) { latest.reset(); continue; }
+                    if (pending.empty() && GetTickCount64() - requested > 3000) {
+                        latest.reset();
+                        stickyKey.clear();
+                        continue;
+                    }
                 }
                 try {
                     if (!manager) manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().get();
-                    session = manager ? manager.GetCurrentSession() : nullptr;
-                    for (const auto& request : pending) Control(session, request);
-                    if (!pending.empty()) { std::lock_guard lock(mutex); fastUntil = GetTickCount64() + 1500; }
-                    auto media = Read(session, artworkKey, artwork);
+                    auto entries = CollectSessions(manager);
+                    auto chosenIndex = SelectEntry(entries, stickyKey);
+                    if (!pending.empty() && chosenIndex) {
+                        auto targetSession = entries[*chosenIndex].session;
+                        stickyKey = entries[*chosenIndex].candidate.key;
+                        for (const auto& request : pending) {
+                            try { Control(targetSession, request); } catch (...) {}
+                        }
+                        { std::lock_guard lock(mutex); fastUntil = GetTickCount64() + 1500; }
+                        entries = CollectSessions(manager);
+                        chosenIndex = SelectEntry(entries, stickyKey);
+                    }
+                    std::optional<dynamic_island::Media> media;
+                    if (chosenIndex) {
+                        const auto& chosen = entries[*chosenIndex];
+                        stickyKey = chosen.candidate.key;
+                        media = BuildMedia(chosen, artworkKey, artwork);
+                    } else {
+                        stickyKey.clear();
+                    }
                     std::lock_guard lock(mutex);
                     latest = std::move(media);
                     latestAt = GetTickCount64();
                 } catch (...) {
                     manager = nullptr;
+                    stickyKey.clear();
                     std::lock_guard lock(mutex);
                     latest.reset();
                 }
@@ -104,41 +127,131 @@ struct SystemMediaSession::Impl {
         winrt::uninit_apartment();
     }
 
-    static std::optional<dynamic_island::Media> Read(const GlobalSystemMediaTransportControlsSession& session,
-                                                      std::wstring& artworkKey, std::string& artwork) {
-        if (!session) return {};
+    struct SessionEntry {
+        GlobalSystemMediaTransportControlsSession session{nullptr};
+        GlobalSystemMediaTransportControlsSessionMediaProperties properties{nullptr};
+        GlobalSystemMediaTransportControlsSessionTimelineProperties timeline{nullptr};
+        MediaSessionCandidate candidate;
+        std::wstring rawAppId;
+        std::wstring title;
+        std::wstring artist;
+    };
+
+    static std::vector<SessionEntry> CollectSessions(
+        const GlobalSystemMediaTransportControlsSessionManager& manager) {
+        std::vector<SessionEntry> entries;
+        if (!manager) return entries;
         using Status = GlobalSystemMediaTransportControlsSessionPlaybackStatus;
-        const auto status = session.GetPlaybackInfo().PlaybackStatus();
-        if (status != Status::Playing && status != Status::Paused) return {};
-        const auto properties = session.TryGetMediaPropertiesAsync().get();
-        const auto timeline = session.GetTimelineProperties();
+        GlobalSystemMediaTransportControlsSession current{nullptr};
+        std::wstring currentAppId;
+        try {
+            current = manager.GetCurrentSession();
+            if (current) currentAppId = Safe(current.SourceAppUserModelId());
+        } catch (...) { current = nullptr; }
+
+        std::vector<GlobalSystemMediaTransportControlsSession> rawSessions;
+        try {
+            const auto list = manager.GetSessions();
+            if (list) {
+                const auto count = list.Size();
+                rawSessions.reserve(count);
+                for (uint32_t i = 0; i < count; ++i) {
+                    if (auto item = list.GetAt(i)) rawSessions.push_back(std::move(item));
+                }
+            }
+        } catch (...) {}
+        if (rawSessions.empty() && current) rawSessions.push_back(current);
+
+        for (std::size_t idx = 0; idx < rawSessions.size(); ++idx) {
+            const auto& session = rawSessions[idx];
+            if (!session) continue;
+            try {
+                const auto playback = session.GetPlaybackInfo();
+                if (!playback) continue;
+                const auto status = playback.PlaybackStatus();
+                if (status != Status::Playing && status != Status::Paused) continue;
+                const auto appId = Safe(session.SourceAppUserModelId());
+                const bool isOwn = IsOwnLumeMediaApp(appId);
+                if (isOwn) continue;
+                const auto properties = session.TryGetMediaPropertiesAsync().get();
+                if (!properties) continue;
+                auto title = TrimMediaText(Safe(properties.Title()));
+                if (title.empty()) title = TrimMediaText(Safe(properties.Subtitle()));
+                if (title.empty()) title = TrimMediaText(Safe(properties.AlbumTitle()));
+                if (title.empty()) continue;
+                auto artist = TrimMediaText(Safe(properties.Artist()));
+                if (artist.empty()) artist = TrimMediaText(Safe(properties.AlbumArtist()));
+                const auto timeline = session.GetTimelineProperties();
+                bool isCurrent = false;
+                if (current) {
+                    try { isCurrent = (session == current); } catch (...) {}
+                    if (!isCurrent && !currentAppId.empty() && appId == currentAppId) isCurrent = true;
+                }
+                SessionEntry entry;
+                entry.session = session;
+                entry.properties = properties;
+                entry.timeline = timeline;
+                entry.rawAppId = appId;
+                entry.title = std::move(title);
+                entry.artist = std::move(artist);
+                entry.candidate.key = appId.empty() ? (L"smtc:unknown:" + std::to_wstring(idx)) : appId;
+                entry.candidate.playing = (status == Status::Playing);
+                entry.candidate.paused = (status == Status::Paused);
+                entry.candidate.hasTitle = true;
+                entry.candidate.isCurrent = isCurrent;
+                entry.candidate.isOwnApp = false;
+                entries.push_back(std::move(entry));
+            } catch (...) {
+                // One disconnected or throwing SMTC session must not suppress other live players.
+                continue;
+            }
+        }
+        return entries;
+    }
+
+    static std::optional<std::size_t> SelectEntry(const std::vector<SessionEntry>& entries,
+                                                  std::wstring_view stickyKey) {
+        std::vector<MediaSessionCandidate> candidates;
+        candidates.reserve(entries.size());
+        for (const auto& entry : entries) candidates.push_back(entry.candidate);
+        return SelectMediaSessionIndex(candidates, stickyKey);
+    }
+
+    static std::optional<dynamic_island::Media> BuildMedia(const SessionEntry& entry,
+                                                           std::wstring& artworkKey,
+                                                           std::string& artwork) {
         dynamic_island::Media media;
-        const auto app = Safe(session.SourceAppUserModelId());
-        media.session = std::hash<std::wstring>{}(app);
-        if (!app.empty() && app.size() < 1024) {
-            const int bytes = WideCharToMultiByte(CP_UTF8, 0, app.data(), static_cast<int>(app.size()), nullptr, 0, nullptr, nullptr);
+        const std::wstring& appKey = entry.rawAppId.empty() ? entry.candidate.key : entry.rawAppId;
+        media.session = std::hash<std::wstring>{}(appKey);
+        if (!entry.rawAppId.empty() && entry.rawAppId.size() < 1024) {
+            const int bytes = WideCharToMultiByte(CP_UTF8, 0, entry.rawAppId.data(),
+                static_cast<int>(entry.rawAppId.size()), nullptr, 0, nullptr, nullptr);
             media.app.resize(bytes > 0 ? static_cast<std::size_t>(bytes) : 0);
             if (bytes > 0)
-                WideCharToMultiByte(CP_UTF8, 0, app.data(), static_cast<int>(app.size()), media.app.data(), bytes, nullptr, nullptr);
+                WideCharToMultiByte(CP_UTF8, 0, entry.rawAppId.data(),
+                    static_cast<int>(entry.rawAppId.size()), media.app.data(), bytes, nullptr, nullptr);
         }
-        media.title = Safe(properties.Title());
-        media.artist = Safe(properties.Artist());
+        if (media.app.empty()) media.app = "smtc:unknown";
+        media.title = entry.title;
+        media.artist = entry.artist;
         media.available = !media.title.empty();
         if (!media.available) return {};
         media.id = "system:" + std::to_string(media.session) + ":" + std::to_string(std::hash<std::wstring>{}(media.title));
         // Artwork is read once per track (players may publish it late, so retry while missing).
-        const auto key = app + L"\n" + media.title + L"\n" + media.artist;
-        if (key != artworkKey || artwork.empty()) { artworkKey = key; artwork = Thumbnail(properties); }
+        const auto key = appKey + L"\n" + media.title + L"\n" + media.artist;
+        if (key != artworkKey || artwork.empty()) { artworkKey = key; artwork = Thumbnail(entry.properties); }
         media.artwork = artwork;
-        media.playing = status == Status::Playing;
-        const auto reading = ReadMediaTimeline(
-            std::chrono::duration<double>(timeline.EndTime() - timeline.StartTime()).count(),
-            std::chrono::duration<double>(timeline.Position() - timeline.StartTime()).count(),
-            std::chrono::duration<double>(winrt::clock::now() - timeline.LastUpdatedTime()).count(),
-            timeline.LastUpdatedTime().time_since_epoch().count() > 0, media.playing);
-        media.duration = reading.duration;
-        media.position = reading.position;
-        media.positionKnown = reading.known;
+        media.playing = entry.candidate.playing;
+        if (entry.timeline) {
+            const auto reading = ReadMediaTimeline(
+                std::chrono::duration<double>(entry.timeline.EndTime() - entry.timeline.StartTime()).count(),
+                std::chrono::duration<double>(entry.timeline.Position() - entry.timeline.StartTime()).count(),
+                std::chrono::duration<double>(winrt::clock::now() - entry.timeline.LastUpdatedTime()).count(),
+                entry.timeline.LastUpdatedTime().time_since_epoch().count() > 0, media.playing);
+            media.duration = reading.duration;
+            media.position = reading.position;
+            media.positionKnown = reading.known;
+        }
         return media;
     }
 
@@ -148,10 +261,18 @@ struct SystemMediaSession::Impl {
         using Status = GlobalSystemMediaTransportControlsSessionPlaybackStatus;
         const auto action = request.action;
         if (action == Action::Toggle) {
-            const bool play = request.play >= 0 ? request.play == 1
-                : session.GetPlaybackInfo().PlaybackStatus() != Status::Playing;
-            if (play) session.TryPlayAsync().get();
-            else session.TryPauseAsync().get();
+            const auto playback = session.GetPlaybackInfo();
+            const auto status = playback ? playback.PlaybackStatus() : Status::Closed;
+            const bool isPlaying = status == Status::Playing;
+            const bool wantPlay = request.play >= 0 ? request.play == 1 : !isPlaying;
+            bool handled = false;
+            if (wantPlay) handled = session.TryPlayAsync().get();
+            else handled = session.TryPauseAsync().get();
+            if (!handled && wantPlay != isPlaying) {
+                const auto controls = playback ? playback.Controls() : nullptr;
+                if (!controls || controls.IsPlayPauseToggleEnabled())
+                    session.TryTogglePlayPauseAsync().get();
+            }
         } else if (action == Action::Previous) session.TrySkipPreviousAsync().get();
         else if (action == Action::Next) session.TrySkipNextAsync().get();
     }

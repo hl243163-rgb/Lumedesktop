@@ -397,7 +397,7 @@ struct TaskbarRuntime::Impl {
             // 半启动，任务栏按钮的点击就送不到目标窗口（只能 Win+Tab 恢复）。
             // 连续 3 次掉线（5 分钟内）或 30 秒未就绪：若同时开了自动隐藏则降级为
             // 只隐藏不透明；若原本就没有透明或未开自动隐藏，则退回原生任务栏避免死循环。
-            if (state.preferences.enabled) {
+            if (state.preferences.enabled && !taskbar::RequiresExplicitRetry(state.error)) {
                 const auto nowTick = GetTickCount64();
                 const bool transient = state.error == taskbar::Error::Discover ||
                                        state.error == taskbar::Error::ReadVisibility;

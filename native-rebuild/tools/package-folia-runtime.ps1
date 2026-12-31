@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$RuntimeRoot,
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\..\build-artifacts\native-rebuild\music-runtime-cache\download'),
-    [string]$NodePath = 'C:\Program Files\nodejs\node.exe'
+    [string]$NodePath = 'C:\Program Files\nodejs\node.exe',
+    [string]$DownloadBaseUrl = 'https://static.lumedesktop.com/downloads'
 )
 $ErrorActionPreference = 'Stop'
 $runtimeSource = Join-Path (Split-Path -Parent $PSScriptRoot) 'music-runtime'
@@ -99,7 +100,7 @@ try {
     $descriptor = [ordered]@{
         schemaVersion = 1
         id = $inventoryHash
-        url = 'https://static.lumedesktop.com/downloads/' + $zipName
+        url = ($DownloadBaseUrl.TrimEnd('/')) + '/' + $zipName
         sha256 = $zipHash
         size = $zipBytes
         unpackedBytes = $unpackedBytes

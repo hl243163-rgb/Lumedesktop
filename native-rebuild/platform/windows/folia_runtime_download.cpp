@@ -107,15 +107,46 @@ std::string FileHash(const fs::path& path, std::uint64_t expected, const Cancell
     return hash.Finish();
 }
 struct Descriptor { std::string id, url, sha256; std::uint64_t size = 0, unpacked = 0; };
+bool AllowedDownloadUrl(std::string_view url, std::string_view sha16) {
+    const std::string suffix = "/LumeMusicRuntime-" + std::string(sha16) + ".zip";
+    if (url == "https://static.lumedesktop.com/downloads" + suffix) return true;
+    constexpr std::string_view ghPrefix = "https://github.com/hl243163-rgb/Lumedesktop/releases/download/";
+    if (url.size() <= ghPrefix.size() + suffix.size() ||
+        url.compare(0, ghPrefix.size(), ghPrefix) != 0 ||
+        url.compare(url.size() - suffix.size(), suffix.size(), suffix) != 0) return false;
+    const auto tag = url.substr(ghPrefix.size(), url.size() - ghPrefix.size() - suffix.size());
+    if (tag.empty() || tag.size() > 48 || tag.find("..") != std::string_view::npos) return false;
+    return std::all_of(tag.begin(), tag.end(), [](unsigned char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+               c == '.' || c == '-' || c == '_';
+    });
+}
 Descriptor Describe(const fs::path& directory) {
-    const auto json = Json::parse(ReadSmall(directory / L"music-runtime.json", 16384));
-    Require(json.is_object() && json.value("schemaVersion", 0) == 1);
-    Descriptor value{json.at("id").get<std::string>(), json.at("url").get<std::string>(),
-        json.at("sha256").get<std::string>(), json.at("size").get<std::uint64_t>(), json.at("unpackedBytes").get<std::uint64_t>()};
-    Require(Hex(value.id) && Hex(value.sha256) && value.size >= 22 && value.size <= MaxArchive &&
-        value.unpacked > 0 && value.unpacked <= MaxUnpacked && value.url ==
-        "https://static.lumedesktop.com/downloads/LumeMusicRuntime-" + value.sha256.substr(0, 16) + ".zip");
-    return value;
+    const auto descriptorPath = directory / L"music-runtime.json";
+    const DWORD attr = GetFileAttributesW(Native(descriptorPath).c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+            Fail("runtime-descriptor-missing");
+        Fail("storage");
+    }
+    try {
+        const auto json = Json::parse(ReadSmall(descriptorPath, 16384));
+        Require(json.is_object() && json.value("schemaVersion", 0) == 1, "runtime-descriptor-invalid");
+        Descriptor value{json.at("id").get<std::string>(), json.at("url").get<std::string>(),
+            json.at("sha256").get<std::string>(), json.at("size").get<std::uint64_t>(), json.at("unpackedBytes").get<std::uint64_t>()};
+        Require(Hex(value.id) && Hex(value.sha256) && value.size >= 22 && value.size <= MaxArchive &&
+            value.unpacked > 0 && value.unpacked <= MaxUnpacked &&
+            AllowedDownloadUrl(value.url, std::string_view(value.sha256).substr(0, 16)),
+            "runtime-descriptor-invalid");
+        return value;
+    } catch (const std::runtime_error& err) {
+        const std::string_view msg = err.what();
+        if (msg == "runtime-descriptor-missing" || msg == "runtime-descriptor-invalid" || msg == "storage") throw;
+        Fail("runtime-descriptor-invalid");
+    } catch (...) {
+        Fail("runtime-descriptor-invalid");
+    }
 }
 fs::path Relative(std::string_view value) {
     Require(!value.empty() && value.size() <= 2048 && value.front() != '/' && value.back() != '/' &&
@@ -221,42 +252,83 @@ private:
     std::mutex mutex_;
     std::condition_variable condition_;
 };
+struct ParsedHttpsUrl { std::wstring host, path; };
+ParsedHttpsUrl CrackHttpsUrl(const std::wstring& input) {
+    URL_COMPONENTS parts{};
+    parts.dwStructSize = sizeof(parts);
+    parts.dwHostNameLength = parts.dwUrlPathLength = parts.dwExtraInfoLength =
+        parts.dwUserNameLength = parts.dwPasswordLength = static_cast<DWORD>(-1);
+    Require(WinHttpCrackUrl(input.c_str(), static_cast<DWORD>(input.size()), 0, &parts) != FALSE &&
+        parts.nScheme == INTERNET_SCHEME_HTTPS && parts.nPort == INTERNET_DEFAULT_HTTPS_PORT &&
+        !parts.dwUserNameLength && !parts.dwPasswordLength && parts.dwHostNameLength > 0 &&
+        parts.dwUrlPathLength > 0, "network");
+    ParsedHttpsUrl out;
+    out.host.assign(parts.lpszHostName, parts.dwHostNameLength);
+    out.path.assign(parts.lpszUrlPath, parts.dwUrlPathLength);
+    if (parts.dwExtraInfoLength) out.path.append(parts.lpszExtraInfo, parts.dwExtraInfoLength);
+    return out;
+}
+bool AllowedRedirectHost(const std::wstring& host) {
+    return host == L"github.com" ||
+           host == L"objects.githubusercontent.com" ||
+           host == L"release-assets.githubusercontent.com";
+}
 void Download(const Descriptor& descriptor, const Sink& sink, const Cancelled& cancelled) {
     Check(cancelled);
     InternetHandle session(WinHttpOpen(L"LumeMusicRuntime/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC));
     Require(session.value && WinHttpSetTimeouts(session.value, 5000, 10000, 15000, 15000), "network");
-    InternetHandle connection(WinHttpConnect(session.value, L"static.lumedesktop.com", INTERNET_DEFAULT_HTTPS_PORT, 0));
-    Require(connection.value != nullptr, "network");
-    const auto path = L"/downloads/LumeMusicRuntime-" + std::wstring(descriptor.sha256.begin(), descriptor.sha256.begin() + 16) + L".zip";
-    Request request(WinHttpOpenRequest(connection.value, L"GET", path.c_str(), nullptr,
-        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
-    request.Attach();
-    DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER, disabled = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
-    DWORD autologon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
-    Require(WinHttpSetOption(request.Get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof(redirects)) &&
-        WinHttpSetOption(request.Get(), WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled)) &&
-        WinHttpSetOption(request.Get(), WINHTTP_OPTION_AUTOLOGON_POLICY, &autologon, sizeof(autologon)), "network");
+    std::wstring currentUrl(descriptor.url.begin(), descriptor.url.end());
+    auto target = CrackHttpsUrl(currentUrl);
+    const bool allowGithubRedirects = target.host == L"github.com";
+    Require(target.host == L"static.lumedesktop.com" || allowGithubRedirects, "network");
     const auto deadline = Clock::now() + std::chrono::minutes(10);
-    request.Begin();
-    request.Await(WinHttpSendRequest(request.Get(), L"Accept-Encoding: identity\r\n", static_cast<DWORD>(-1),
-        WINHTTP_NO_REQUEST_DATA, 0, 0, reinterpret_cast<DWORD_PTR>(&request)), WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, cancelled, deadline);
-    request.Begin();
-    request.Await(WinHttpReceiveResponse(request.Get(), nullptr), WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE, cancelled, deadline);
-    DWORD status = 0, size = sizeof(status);
-    Require(WinHttpQueryHeaders(request.Get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-        WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) && status == 200, "network");
-    DWORD length = 0; size = sizeof(length);
-    if (WinHttpQueryHeaders(request.Get(), WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
-        WINHTTP_HEADER_NAME_BY_INDEX, &length, &size, WINHTTP_NO_HEADER_INDEX)) Require(length == descriptor.size);
-    for (;;) {
+    for (int hop = 0; hop <= 3; ++hop) {
+        Check(cancelled);
+        InternetHandle connection(WinHttpConnect(session.value, target.host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0));
+        Require(connection.value != nullptr, "network");
+        Request request(WinHttpOpenRequest(connection.value, L"GET", target.path.c_str(), nullptr,
+            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
+        request.Attach();
+        DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER, disabled = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
+        DWORD autologon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
+        Require(WinHttpSetOption(request.Get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof(redirects)) &&
+            WinHttpSetOption(request.Get(), WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled)) &&
+            WinHttpSetOption(request.Get(), WINHTTP_OPTION_AUTOLOGON_POLICY, &autologon, sizeof(autologon)), "network");
         request.Begin();
-        request.Await(WinHttpReadData(request.Get(), request.buffer.data(), static_cast<DWORD>(request.buffer.size()), nullptr),
-            WINHTTP_CALLBACK_STATUS_READ_COMPLETE, cancelled, deadline);
-        const auto count = request.Bytes();
-        if (!count) break;
-        Require(count <= request.buffer.size()); sink(request.buffer.data(), count);
+        request.Await(WinHttpSendRequest(request.Get(), L"Accept-Encoding: identity\r\n", static_cast<DWORD>(-1),
+            WINHTTP_NO_REQUEST_DATA, 0, 0, reinterpret_cast<DWORD_PTR>(&request)), WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, cancelled, deadline);
+        request.Begin();
+        request.Await(WinHttpReceiveResponse(request.Get(), nullptr), WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE, cancelled, deadline);
+        DWORD status = 0, size = sizeof(status);
+        Require(WinHttpQueryHeaders(request.Get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX), "network");
+        if (allowGithubRedirects && hop < 3 && (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)) {
+            DWORD locSize = 0;
+            WinHttpQueryHeaders(request.Get(), WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &locSize, WINHTTP_NO_HEADER_INDEX);
+            Require(GetLastError() == ERROR_INSUFFICIENT_BUFFER && locSize >= sizeof(wchar_t) && locSize <= 8192, "network");
+            std::wstring loc(locSize / sizeof(wchar_t), L'\0');
+            Require(WinHttpQueryHeaders(request.Get(), WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX, loc.data(), &locSize, WINHTTP_NO_HEADER_INDEX) != FALSE, "network");
+            while (!loc.empty() && loc.back() == L'\0') loc.pop_back();
+            target = CrackHttpsUrl(loc);
+            Require(AllowedRedirectHost(target.host), "network");
+            continue;
+        }
+        Require(status == 200, "network");
+        DWORD length = 0; size = sizeof(length);
+        if (WinHttpQueryHeaders(request.Get(), WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_HEADER_NAME_BY_INDEX, &length, &size, WINHTTP_NO_HEADER_INDEX)) Require(length == descriptor.size);
+        for (;;) {
+            request.Begin();
+            request.Await(WinHttpReadData(request.Get(), request.buffer.data(), static_cast<DWORD>(request.buffer.size()), nullptr),
+                WINHTTP_CALLBACK_STATUS_READ_COMPLETE, cancelled, deadline);
+            const auto count = request.Bytes();
+            if (!count) break;
+            Require(count <= request.buffer.size()); sink(request.buffer.data(), count);
+        }
+        return;
     }
+    Fail("network");
 }
 
 class Archive {

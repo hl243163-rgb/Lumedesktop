@@ -56,7 +56,7 @@ std::optional<ApplicationSettingsPageCommand> ParseApplicationSettingsPageJson(s
                 command.gameIndex=value.get<unsigned>();
             } else if (command.action == ApplicationSettingsAction::InterfaceScale ||
                        command.action == ApplicationSettingsAction::PreviewInterfaceScale) {
-                if (!value.is_number_integer() || value < 50 || value > 75) return {};
+                if (!value.is_number_integer() || value < 50 || value > 150) return {};
                 command.scalePercent = value.get<int>();
             } else {
                 if (!value.is_boolean()) return {};

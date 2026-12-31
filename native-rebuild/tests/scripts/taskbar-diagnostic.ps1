@@ -138,9 +138,20 @@ $explorer = @(Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Objec
 $gpu = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object {
     [pscustomobject]@{ name=$_.Name; driverVersion=$_.DriverVersion; status=$_.Status }
 })
-$lumeStatePath = Join-Path $env:LOCALAPPDATA 'Lume	askbar-state.json'
 $lumeState = $null
 $lumeStatePath = Join-Path (Join-Path $env:LOCALAPPDATA 'Lume') 'taskbar-state.json'
+$stagedTap = Join-Path $env:LOCALAPPDATA 'Lume\native-taskbar-runtime\2026.1\x64\ExplorerTAP.dll'
+$tapPermissions = [ordered]@{ exists=(Test-Path -LiteralPath $stagedTap); hasAllAppPackages=$false; hasZoneIdentifier=$false }
+if ($tapPermissions.exists) {
+    try {
+        $acl = Get-Acl -LiteralPath $stagedTap
+        $tapPermissions.hasAllAppPackages = @($acl.Access | Where-Object {
+            $_.IdentityReference.Value -match 'ALL APPLICATION PACKAGES|S-1-15-2-1' -and
+            ($_.FileSystemRights.ToString() -match 'ReadAndExecute|FullControl')
+        }).Count -gt 0
+    } catch {}
+    $tapPermissions.hasZoneIdentifier = (Get-Item -LiteralPath $stagedTap -Stream Zone.Identifier -ErrorAction SilentlyContinue) -ne $null
+}
 if (Test-Path -LiteralPath $lumeStatePath) {
     try {
         $raw = Get-Content -LiteralPath $lumeStatePath -Raw | ConvertFrom-Json

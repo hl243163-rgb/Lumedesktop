@@ -19,7 +19,7 @@ import {installStartupBrowserApis} from './startup-dom.mjs';
 const components=[
   ['clock',clockPage,['clock-style']],
   ['calendar',calendarPage,['calendar-theme','calendar-material','calendar-panelColor','calendar-textColor','calendar-highlightColor']],
-  ['weather',weatherPage,['weather-material']],
+  ['weather',weatherPage,['weather-city','weather-material']],
   ['almanac',almanacPage,['almanac-material']],
   ['performance',performancePage,['performance-material']],
   ['organizer',organizerPage,['organizer-title','organizer-material','organizer-icon-scale','organizer-icon-spacing','organizer-show-names']],

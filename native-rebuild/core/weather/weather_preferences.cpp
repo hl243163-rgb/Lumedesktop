@@ -35,7 +35,11 @@ bool DecodePreferences(const std::string& text,Preferences& out){
 bool EncodePreferences(const Preferences& p,std::string& out){
     std::string window;
     if(!ValidCity(p.city)||p.style<1||p.style>4||!widget::Encode(p.window,window,WindowLimits))return false;
-    out="{\"city\":\""+p.city+"\",\"style\":"+std::to_string(p.style)+",\"window\":"+window+"}";return true;
+    try{
+        nlohmann::json encoded{{"city",p.city},{"style",p.style},{"window",nlohmann::json::parse(window)}};
+        out=encoded.dump();
+        return true;
+    }catch(...){return false;}
 }
 LoadedPreferences PreferencesStore::Load(const std::string& path)const{
     LoadedPreferences loaded;

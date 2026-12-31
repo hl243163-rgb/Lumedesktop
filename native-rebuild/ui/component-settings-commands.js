@@ -9,7 +9,7 @@ const selects={
   'countdown-preset':['countdown','preset'],'countdown-mode':['countdown','mode'],
   'moments-material':['moments','material'],'moments-style':['moments','style'],'spectrum-style':['spectrum','style'],
   'todayTodo-material':['todayTodo','material'],'almanac-material':['almanac','material'],
-  'weather-material':['weather','material'],'weather-style':['weather','style'],
+  'weather-city':['weather','city'],'weather-material':['weather','material'],'weather-style':['weather','style'],
   'organizer-material':['organizer','material'],'minimize-engine':['minimize','engine'],
   'taskbar-hide-behavior':['taskbar','hideBehavior'],'radial-material':['radial','material'],
   'dock-material':['dock','material'],'dynamicIsland-size':['dynamicIsland','size'],
@@ -85,7 +85,8 @@ export function createComponentSettingsCommands({getState,request,send,showNotic
       const instance=/^(weather|performance|almanac|calendar|clock|spectrum|organizer|pomodoro|countdown|moments)-instance-(\d+)$/.exec(typeof action==='string'?action:'');
       if(instance){send(instance[1],'instance',Number(instance[2]));return true;}
       if(action==='weather-location-settings'){send('weather','location-settings');return true;}
-      if(action==='weather-location-retry'){send('weather','refresh');return true;}
+      if(action==='weather-location-retry'||action==='weather-refresh'){send('weather','refresh');return true;}
+      if(action==='taskbar-retry'){request('taskbar','retry');return true;}
       if(action==='dock-summon-clear'){request('dock','summonShortcut',0);return true;}
       if(typeof action==='string'&&action.startsWith('dynamicIsland-')) {
         const key=action.slice('dynamicIsland-'.length);

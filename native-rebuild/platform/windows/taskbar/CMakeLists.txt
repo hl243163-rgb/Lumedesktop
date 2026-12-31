@@ -3,7 +3,7 @@ add_library(lume-taskbar-windows STATIC
 target_include_directories(lume-taskbar-windows PUBLIC "${CMAKE_CURRENT_LIST_DIR}/../../..")
 target_compile_features(lume-taskbar-windows PUBLIC cxx_std_17)
 target_compile_definitions(lume-taskbar-windows PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-target_link_libraries(lume-taskbar-windows PUBLIC lume-taskbar-core lume-platform-windows PRIVATE user32 shell32 shlwapi bcrypt runtimeobject dwmapi)
+target_link_libraries(lume-taskbar-windows PUBLIC lume-taskbar-core lume-platform-windows PRIVATE user32 shell32 shlwapi bcrypt runtimeobject dwmapi advapi32)
 if(COMMAND lume_enable_native_warnings)
   lume_enable_native_warnings(lume-taskbar-windows)
 endif()

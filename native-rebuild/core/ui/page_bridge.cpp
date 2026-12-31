@@ -380,6 +380,7 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
         {L"v1|taskbar|autoHide|false", PageCommand::TaskbarAutoHideOff},
         {L"v1|taskbar|hideBehavior|fully-hidden", PageCommand::TaskbarHideFully},
         {L"v1|taskbar|hideBehavior|auto-hide", PageCommand::TaskbarHideAuto},
+        {L"v1|taskbar|retry", PageCommand::TaskbarRetry},
         {L"v1|taskbar|reset", PageCommand::TaskbarReset},
         {L"v1|minimize|enabled|true", PageCommand::MinimizeEnable},
         {L"v1|minimize|enabled|false", PageCommand::MinimizeDisable},

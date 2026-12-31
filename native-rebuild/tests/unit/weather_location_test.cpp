@@ -278,10 +278,19 @@ void AccuracyAndTimezone() {
 }
 void ProviderAgreementAndStaleBounds() {
     ChinaHarness conflict;conflict.replies={Beijing(),Kunshan()};
-    Expect(!conflict.Resolve().location,"conflicting first IP results are not presented as a precise city");
+    const auto firstConflict = conflict.Resolve();
+    Expect(firstConflict.location && firstConflict.location->name==u8"北京",
+        "on first run with no anchor, pick a plausible IP candidate rather than stranding the user");
     ChinaHarness h;h.replies={Kunshan(),Kunshan()};h.Resolve();
     h.now+=30*60000;h.replies={Beijing(),Beijing()};
     Expect(h.Resolve().location->name==u8"北京","independent agreement confirms a real move on the next refresh");
+    // Windows default location fallback works when all IP lookups fail.
+    ChinaHarness defaultLoc;
+    defaultLoc.deviceLocation=DeviceFix{Location{31.385123,120.981234,u8"昆山",{}}, DeviceLocationSource::Default, 0, Now};
+    defaultLoc.replies={HttpResponse{},HttpResponse{}};
+    const auto fallbackRes=defaultLoc.Resolve();
+    Expect(fallbackRes.location && fallbackRes.location->name==u8"昆山",
+        "Windows default location is used as fallback when IP providers fail");
     auto saved=h.stored;ChinaHarness old;old.stored=saved;old.now=h.now+90*Day;
     Expect(!old.Resolve().location,"ninety-day-old location is not a successful fallback");
     ChinaHarness future;future.stored=saved;future.now=h.now-60000;

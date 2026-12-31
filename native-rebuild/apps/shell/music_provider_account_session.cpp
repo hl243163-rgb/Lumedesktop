@@ -67,7 +67,7 @@ bool PublicReply(const Reply& reply) {
     const std::set<std::string> errors{"", "network", "service", "invalid-response", "storage", "expired", "cancelled",
         "unavailable", "unsupported", "access-denied", "timeout", "signed-out",
         "qq-status-response", "qq-authorization-response", "qq-device-response", "qq-credential-response", "qq-profile-response",
-        "rate-limited", "not-confirmed", "runtime-download"};
+        "rate-limited", "not-confirmed", "runtime-download", "runtime-descriptor-missing", "runtime-descriptor-invalid"};
     const auto credentialError = [&] {
         const auto& error = reply.error;
         // Login self-check verdicts are short tokens such as network-ipv6-failed.
@@ -408,6 +408,17 @@ struct MusicProviderAccountSession::Impl {
                 entry.expires = expires;
             }
             return true;
+        } catch (const std::runtime_error& err) {
+            std::lock_guard lock(mutex);
+            if (cancelled()) return false;
+            preparationFailed = true;
+            const std::string_view code = err.what();
+            const std::string mapped = (code == "runtime-descriptor-missing" || code == "runtime-descriptor-invalid")
+                ? std::string(code) : std::string("runtime-download");
+            entry.reply = ErrorReply(mapped);
+            entry.polling = false;
+            ChangedLocked();
+            return false;
         } catch (...) {
             std::lock_guard lock(mutex);
             if (cancelled()) return false;

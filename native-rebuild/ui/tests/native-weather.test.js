@@ -19,13 +19,22 @@ test('a widget the desktop layer refused reports its own error',()=>{
 });
 test('weather bridge restricts cities and separates data failures from settings results',()=>{
   const sent=[];const bridge=createBridge({postMessage:v=>sent.push(v)});
-  for(const [city] of weatherCities)assert.equal(bridge.send('weather','city',city),true);
+  for(const [city] of weatherCities.slice(0,9))assert.equal(bridge.send('weather','city',city),true);
+  for(const [city] of weatherCities)assert.equal(bridge.weather('setCity',{value:city}),true);
+  assert.equal(bridge.weather('setCity',{value:'custom:18.2528,109.5119|Asia/Shanghai|三亚'}),true);
+  assert.equal(bridge.weather('setCity',{value:'custom:99,0|Asia/Shanghai|Bad'}),false);
+  assert.equal(bridge.weather('searchCity',{requestId:1,query:'三亚'}),true);
+  assert.equal(bridge.weather('searchCity',{requestId:1,query:''}),false);
   for(const c of [['enabled',true],['enabled',false],['material','frosted-glass'],['material','liquid-glass'],['reset'],['refresh']])
     assert.equal(bridge.send('weather',...c),true);
   for(const c of [['city','other'],['city','上海'],['city','shanghai',1],['enabled','true'],['refresh',1],['material','solid']])
     assert.equal(bridge.send('weather',...c),false);
   assert.equal(sent[0],'v1|weather|city|auto');
   assert.equal(validHostMessage(message()),true);
+  assert.equal(validHostMessage(message({city:'harbin',cityName:'哈尔滨'})),true);
+  assert.equal(validHostMessage(message({city:'custom:18.2528,109.5119|Asia/Shanghai|三亚',cityName:'三亚'})),true);
+  assert.equal(validHostMessage({version:1,type:'weather-city-results',requestId:1,query:'三亚',
+    results:[{id:'custom:18.2528,109.5119|Asia/Shanghai|三亚',name:'三亚',region:'海南省',country:'中国'}],error:''}),true);
   assert.equal(validHostMessage({version:1,type:'navigate',page:'weather'}),true);
   assert.equal(validHostMessage(message(data)),true);
   for(const fields of [{city:'other'},{width:319},{height:151},{loading:1},{weatherError:'other'},{extra:1},{saved:true},
@@ -48,13 +57,15 @@ test('weather keeps pending saves through background updates and uses confirmed 
   assert.equal(state.weather.city,'shanghai');
   assert.equal(reduce(initialState(),{type:'unavailable',scope:'all'}).weatherStatus,'unavailable');
 });
-test('weather settings hide city selection and retain material and saved city',()=>{
-  const state=reduce(initialState(),{type:'host',message:message({enabled:true,city:'shanghai'})});
+test('weather settings expose city selection, custom search and retain material and saved city',()=>{
+  const state=reduce(initialState(),{type:'host',message:message({enabled:true,city:'shanghai',cityName:'上海'})});
   const html=weatherPage(state);
   assert.match(html,/data-settings-scope="weather"/);
   assert.doesNotMatch(html,/data-action="weather-toggle"/);
   assert.match(card({id:'weather',title:'天气'},state,true),/aria-checked="true"[^>]*data-action="weather-toggle"/);
-  assert.doesNotMatch(html,/weather-city|选择城市|Select a city/);
+  assert.match(html,/id="weather-city"/);
+  assert.match(html,/data-weather-city-input/);
+  assert.match(html,/data-action="weather-refresh"/);
   assert.equal(state.weather.city,'shanghai');
   assert.match(html,/data-action="weather-reset"/);
   assert.doesNotMatch(weatherPage(state,'details'),/数据来源与许可|Data sources and licenses|CC BY 4.0/);
@@ -63,7 +74,7 @@ test('weather settings hide city selection and retain material and saved city',(
   assert.doesNotMatch(html,/未接入/);
   const pending=reduce(state,{type:'request',scope:'weather'});
   assert.match(card({id:'weather',title:'天气'},pending,true),/data-action="weather-toggle" disabled/);
-  for(const control of ['weather-material'])
+  for(const control of ['weather-city','weather-material'])
     assert.match(weatherPage(pending),new RegExp(`data-select="${control}" disabled`));
   assert.match(weatherPage(pending),/data-action="weather-reset" disabled/);
 });

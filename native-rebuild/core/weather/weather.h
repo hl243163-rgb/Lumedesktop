@@ -21,8 +21,11 @@ struct City {
     const char* id;
     const char* name;
     double latitude, longitude;
+    const char* timezone = "Asia/Shanghai";
 };
-const std::array<City, 8>& Cities();
+const std::vector<City>& Cities();
+std::string CustomCityId(const Location&);
+std::optional<Location> ParseCustomCity(std::string_view);
 bool ValidCity(std::string_view);
 std::optional<Location> NamedLocation(std::string_view);
 bool ValidLocation(const Location&);

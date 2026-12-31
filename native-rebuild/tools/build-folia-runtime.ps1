@@ -40,8 +40,10 @@ if (Test-Path -LiteralPath $receipt) {
     $reuse = $previous.lockHash -eq $lockHash -and (Test-Path -LiteralPath (Join-Path $dependencyRoot 'node_modules\@koromix\koffi-win32-x64\package.json'))
 }
 if (-not $reuse) {
+    $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     & $NodePath $npmCli ci --prefix $dependencyRoot --omit=dev --ignore-scripts --no-audit --no-fund *> (Join-Path $evidenceRoot 'npm-production-stage.log')
-    if ($LASTEXITCODE -ne 0) { Get-Content -LiteralPath (Join-Path $evidenceRoot 'npm-production-stage.log') -Tail 35; throw 'Locked production dependency install failed.' }
+    $npmExit = $LASTEXITCODE; $ErrorActionPreference = $prevEap
+    if ($npmExit -ne 0) { Get-Content -LiteralPath (Join-Path $evidenceRoot 'npm-production-stage.log') -Tail 35; throw 'Locked production dependency install failed.' }
     @{ lockHash = $lockHash; nodeVersion = $nodeVersion } | ConvertTo-Json | Set-Content -LiteralPath $receipt -Encoding utf8
 }
 
@@ -59,8 +61,10 @@ if (Test-Path -LiteralPath $buildReceipt) {
         (Test-Path -LiteralPath (Join-Path $buildDependencyRoot 'node_modules\@neteasecloudmusicapienhanced\api\package.json'))
 }
 if (-not $buildReuse) {
+    $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     & $NodePath $npmCli ci --prefix $buildDependencyRoot --ignore-scripts --no-audit --no-fund *> (Join-Path $evidenceRoot 'provider-build-dependencies.log')
-    if ($LASTEXITCODE -ne 0) { Get-Content -LiteralPath (Join-Path $evidenceRoot 'provider-build-dependencies.log') -Tail 35; throw 'Locked provider build dependency install failed.' }
+    $npmExit = $LASTEXITCODE; $ErrorActionPreference = $prevEap
+    if ($npmExit -ne 0) { Get-Content -LiteralPath (Join-Path $evidenceRoot 'provider-build-dependencies.log') -Tail 35; throw 'Locked provider build dependency install failed.' }
     @{ lockHash = $lockHash; nodeVersion = $nodeVersion } | ConvertTo-Json | Set-Content -LiteralPath $buildReceipt -Encoding utf8
 }
 $buildEsbuildVersion = (Get-Content -LiteralPath (Join-Path $buildEsbuild 'package.json') -Raw | ConvertFrom-Json).version

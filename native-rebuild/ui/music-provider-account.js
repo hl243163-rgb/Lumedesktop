@@ -68,7 +68,8 @@ export function validMusicProviderAccountMessage(message) {
           typeof item.active==='boolean'&&(item.expiresAt===undefined||count(item.expiresAt)))) &&
       (account.qrImage === '' || /^data:image\/png;base64,(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(account.qrImage) &&
         account.qrImage.length > 22) &&
-      (['','network','service','invalid-response','storage','expired','cancelled','unavailable','unsupported','access-denied','runtime-download',
+      (['','network','service','invalid-response','storage','expired','cancelled','unavailable','unsupported','access-denied',
+        'runtime-download','runtime-descriptor-missing','runtime-descriptor-invalid',
         'qq-status-response','qq-authorization-response','qq-device-response','qq-credential-response','qq-profile-response',
         'qq-credential-network','qq-credential-malformed','qq-credential-missing-id',
         'qq-credential-missing-key','qq-credential-expired','rate-limited','not-confirmed'].includes(account.error) ||
@@ -217,6 +218,8 @@ export function musicProviderAccountPanel() {
 
 const errors = {
   'runtime-download':'音乐组件下载失败，请检查网络后点击重试',
+  'runtime-descriptor-missing':'程序目录缺少在线音乐组件清单（music-runtime.json），无法启动下载。请重新下载完整安装包或补齐该文件后重试',
+  'runtime-descriptor-invalid':'在线音乐组件清单（music-runtime.json）校验无效，请重新下载完整安装包',
   unavailable:'该平台的登录服务暂不可用，请稍后重试',
   unsupported:'当前运行环境不支持此登录方式',
   'access-denied':'未完成平台授权，请重新登录并确认授权',
@@ -463,7 +466,7 @@ export function mountMusicProviderAccountView(root, controller, {encode=encodeQr
     modalAvatar.onerror=()=>{modalAvatar.hidden=true;};
     $('.MusicProviderQr').hidden = hasProfile;
     $('[data-provider-retry]').hidden = !['signed-out','expired','error'].includes(account.status) || hasProfile;
-    $('[data-provider-retry]').textContent = account.error==='runtime-download'?'重试下载':'刷新二维码';
+    $('[data-provider-retry]').textContent = ['runtime-download','runtime-descriptor-missing','runtime-descriptor-invalid'].includes(account.error)?'重试下载':'刷新二维码';
     for (const action of ['refresh','logout']) {
       $(`[data-provider-${action}]`).hidden = !hasProfile;
       $(`[data-provider-${action}]`).disabled = busy(account);

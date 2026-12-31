@@ -17,6 +17,7 @@ add_library(lume-core STATIC
   core/weather/qweather.cpp
   core/weather/weather_provider.cpp
   core/weather/weather_location.cpp
+  core/weather/weather_geocoder.cpp
   core/weather/weather_places.cpp
   core/weather/weather_preferences.cpp
   core/almanac/almanac.cpp

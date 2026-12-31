@@ -55,7 +55,8 @@ export const initialState = () => ({
   weatherError:"",
   weatherLoadStatus:"fresh",
   weatherMaterialStatus:"inactive",
-  weatherData:{loading:false,error:"",hasWeather:false,cacheWriteFailed:false,systemLocation:"unknown"},
+  weatherData:{loading:false,error:"",hasWeather:false,cacheWriteFailed:false,systemLocation:"unknown",cityName:""},
+  weatherCitySearch:{requestId:0,query:"",loading:false,results:[],error:""},
   organizer:{enabled:false,running:false,locked:false,material:"frosted-glass",width:420,height:392,title:"桌面收纳",count:0,mode:"expanded",layout:"icons",iconScale:70,iconSpacing:8,showNames:true,
     instance:1,instances:1,collectNew:true,
     collections:[{id:"default",title:"桌面收纳",enabled:false,running:false,count:0}]},
@@ -120,6 +121,10 @@ export function reduce(state, event) {
   const featureState=reduceIslandState(state,event) ?? reduceSystemFeatureState(state,event);
   if(featureState!==undefined)return featureState;
   switch (event.type) {
+    case "weather-city-search":
+      return {...state,weatherCitySearch:{requestId:event.requestId,query:event.query,loading:true,results:[],error:""}};
+    case "weather-city-search-clear":
+      return {...state,weatherCitySearch:{requestId:state.weatherCitySearch.requestId,query:"",loading:false,results:[],error:""}};
     case "wallpaper-catalog-requested":
       return {...state,wallpaperCatalogRequested:true};
     case "wallpaper-select":
@@ -293,6 +298,10 @@ export function reduce(state, event) {
           organizerPending:pending?state.organizerPending:null,
           organizerStatus:pending?"saving":m.error||m.loadStatus==="failed"?"error":m.saved?"saved":m.loadStatus==="recovered"?"recovered":"idle"};
       }
+      if(m.type==="weather-city-results") {
+        if(m.requestId!==state.weatherCitySearch.requestId)return state;
+        return {...state,weatherCitySearch:{requestId:m.requestId,query:m.query,loading:false,results:m.results,error:m.error}};
+      }
       if(m.type==="weather-state") {
         const pending=state.weatherStatus==="saving"&&m.result==="snapshot";
         const {enabled,running,locked,material,width,height,city,style="1"}=m;
@@ -300,7 +309,7 @@ export function reduce(state, event) {
           weatherError:m.error,weatherLoadStatus:m.loadStatus,weatherMaterialStatus:m.materialStatus,
           weatherStatus:pending?"saving":m.error||m.loadStatus==="failed"?"error":m.saved?"saved":m.loadStatus==="recovered"?"recovered":"idle",
           weatherData:{loading:m.loading,error:m.weatherError,cacheWriteFailed:m.cacheWriteFailed,hasWeather:m.hasWeather,systemLocation:m.systemLocation,
-            source:m.source,fetchedAt:m.fetchedAt,sourceUpdatedAt:m.sourceUpdatedAt,validAt:m.validAt,remainingDay:m.remainingDay}};
+            cityName:m.cityName??"",source:m.source,fetchedAt:m.fetchedAt,sourceUpdatedAt:m.sourceUpdatedAt,validAt:m.validAt,remainingDay:m.remainingDay}};
       }
       if(["pomodoro-state","countdown-state","moments-state"].includes(m.type)) {
         const scope=m.type.slice(0,-"-state".length);

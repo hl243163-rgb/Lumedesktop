@@ -28,6 +28,9 @@ set_target_properties(lume-mpv-stream PROPERTIES PREFIX "" OUTPUT_NAME "lume-mpv
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}" MSVC_RUNTIME_LIBRARY "MultiThreaded")
 target_include_directories(lume-mpv-stream PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/vendor/mpv-include)
 target_compile_definitions(lume-mpv-stream PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+add_custom_command(TARGET lume-mpv-stream POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/wallpaper-runtime"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:lume-mpv-stream>" "${CMAKE_BINARY_DIR}/wallpaper-runtime/lume-mpv-stream.dll")
 add_dependencies(lume-platform-windows lume-mpv-stream)
 
 add_library(lume-desktop-icons-windows STATIC

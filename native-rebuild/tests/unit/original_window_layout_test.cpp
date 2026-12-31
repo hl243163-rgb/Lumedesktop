@@ -120,6 +120,27 @@ int main() {
             Expect(std::abs(size.width/zoom-baseline.width/original)<=0.5/zoom+1e-9,
                    "logical layout width stays unchanged within physical pixel rounding");
         }
+        for(int percent=76;percent<=150;++percent) {
+            const auto fitted=lume::ui::FitScaledManagerWindowBounds(baseline,baseline,work,percent);
+            Expect(fitted.x>=work.x&&fitted.y>=work.y&&
+                   fitted.x+fitted.width<=work.x+work.width&&
+                   fitted.y+fitted.height<=work.y+work.height,
+                   "high interface scales clamp cleanly inside monitor work area");
+            const auto zoom=lume::ui::CalculateManagerZoom(baseline.width,baseline.height,percent);
+            const auto prevZoom=lume::ui::CalculateManagerZoom(baseline.width,baseline.height,percent-1);
+            Expect(zoom>=prevZoom&&zoom<=3.0+1e-12,"high interface scale zoom increases monotonically up to cap");
+        }
+    }
+    // 2560x1600 @ 150% DPI (work area 1707x1019 DIP): 150% scale fits inside work area and doubles zoom.
+    {
+        const lume::ui::PageBounds work{0,0,1707,1019};
+        const auto baseline=lume::ui::CalculateManagerWindowBounds(work);
+        const auto fitted150=lume::ui::FitScaledManagerWindowBounds(baseline,baseline,work,150);
+        Expect(fitted150.x==0&&fitted150.y==0&&fitted150.width==1707&&fitted150.height==1019,
+               "2560x1600@150% clamps 150% scale to full work area");
+        const auto zoom75=lume::ui::CalculateManagerZoom(baseline.width,baseline.height,75);
+        const auto zoom150=lume::ui::CalculateManagerZoom(baseline.width,baseline.height,150);
+        Expect(std::abs(zoom150-zoom75*2.0)<1e-12,"150% doubles the 75% manager zoom on 2560x1600@150%");
     }
     TestBoundsMatchOriginalJavaScript();
     TestZoomLimitsAndInvalidDimensions();

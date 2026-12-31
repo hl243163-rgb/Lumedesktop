@@ -16,6 +16,7 @@ inline std::optional<taskbar::Preferences> TaskbarPreferencesForPage(
         case PageCommand::TaskbarAutoHideOff:next.autoHideTaskbar=false;break;
         case PageCommand::TaskbarHideFully:next.hideBehavior=taskbar::HideBehavior::FullyHidden;break;
         case PageCommand::TaskbarHideAuto:next.hideBehavior=taskbar::HideBehavior::AutoHide;break;
+        case PageCommand::TaskbarRetry:break;
         case PageCommand::TaskbarReset:{
             const bool enabled=next.enabled;next={};next.enabled=enabled;break;
         }

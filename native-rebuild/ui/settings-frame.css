@@ -372,7 +372,30 @@ details[open] > summary.settings-group__head::after { transform: rotate(45deg); 
 .settings--sidebar:not(.settings--island) .settings-body .setting-row > :is(.setting-select,.settings-choice,.dock-shortcut-field,.calendar-color-control) { flex: none; width: var(--row-control); }
 .settings--sidebar:not(.settings--island) .settings-body :is(.setting-select-trigger,.settings-choice__trigger) { height: 36px; min-height: 36px; padding-inline: 12px; border-radius: 10px; }
 .settings--sidebar:not(.settings--island) .settings-body :is(.setting-number,.calendar-color-control,.dock-shortcut-field) { border-radius: 10px; }
-.settings--sidebar:not(.settings--island) .settings-body .setting-select-options { border-radius: 12px; }
+.settings--sidebar:not(.settings--island) .settings-body .setting-select-options { border-radius: 12px; max-height: 280px; overflow-y: auto; }
+.weather-city-search { align-items: flex-start !important; }
+.weather-city-search__control { flex: none; width: var(--row-control); display: flex; flex-direction: column; gap: 8px; }
+.weather-city-search__bar { display: flex; align-items: center; gap: 8px; width: 100%; }
+.weather-city-search__input {
+  flex: 1 1 auto; min-width: 0; height: 32px; padding: 0 10px;
+  border: 1px solid rgba(255,255,255,.12); border-radius: 10px;
+  background: var(--component-control, #25282e); color: #f0f2f6; font: inherit; font-size: 13px;
+}
+.weather-city-search__input:focus-visible { outline: 2px solid var(--beauty-accent, #5b7bea); outline-offset: 1px; }
+.weather-city-results {
+  display: flex; flex-direction: column; gap: 4px; max-height: 200px; overflow-y: auto;
+  padding: 6px; border: 1px solid rgba(255,255,255,.08); border-radius: 12px;
+  background: var(--component-control, #25282e);
+}
+.weather-city-results[hidden] { display: none; }
+.weather-city-result {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px; width: 100%;
+  padding: 7px 10px; border: 0; border-radius: 8px; background: transparent;
+  color: #f0f2f6; font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.weather-city-result:hover:not(:disabled) { background: color-mix(in srgb, var(--beauty-accent, #5b7bea) 18%, transparent); }
+.weather-city-result span { color: var(--row-muted, #8d95a5); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.weather-city-results__hint { padding: 6px 8px; color: var(--row-muted, #8d95a5); font-size: 12px; }
 .settings--sidebar:not(.settings--island) .settings-body .setting-select-options button { min-height: 34px; padding: 6px 10px; border-radius: 8px; }
 .settings--sidebar:not(.settings--island) .settings-body .setting-row > :is(label,.setting-row__label),
 .settings--sidebar:not(.settings--island) .settings-body .setting-range-head label { color: #e9ecf2; font-size: 14px; font-weight: 500; }

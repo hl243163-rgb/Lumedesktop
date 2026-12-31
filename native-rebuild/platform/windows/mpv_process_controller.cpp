@@ -26,7 +26,8 @@ namespace lume::platform::windows {
 namespace {
 using Json = nlohmann::json;
 constexpr wchar_t kHostClass[] = L"Lume.Native.WallpaperHost";
-constexpr DWORD kStartupTimeout = 10000;
+constexpr DWORD kStartupTimeout = 20000;
+constexpr DWORD kStartupCommandTimeout = 3500;
 constexpr DWORD kCommandTimeout = 1200;
 constexpr DWORD kBalancedTimeout = 2400;
 constexpr ULONGLONG kPlaybackStallMs = 12000;
@@ -91,7 +92,8 @@ std::optional<std::filesystem::path> LocalFile(const std::wstring& value) {
 }
 
 bool SamePath(const std::string& left, const std::string& right) {
-    if (left.find("http://") == 0 || right.find("http://") == 0) return left == right;
+    if (left.find("http://") == 0 || right.find("http://") == 0 ||
+        left.find("lume://") == 0 || right.find("lume://") == 0) return left == right;
     const auto a = FromUtf8(left);
     const auto b = FromUtf8(right);
     if (!a || !b) return false;
@@ -119,9 +121,11 @@ std::wstring QuoteArgument(const std::wstring& value) {
 }
 
 void PumpHostMessages(HWND host) {
-    if (!OwnedWindow(host)) return;
     MSG message{};
-    while (PeekMessageW(&message, host, 0, 0, PM_REMOVE)) {
+    // Pump all thread messages (including cross-process SendMessage from mpv --wid)
+    // so VO/DXGI initialization on the host window never stalls on the actor thread.
+    (void)host;
+    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
@@ -129,8 +133,12 @@ void PumpHostMessages(HWND host) {
 
 void BriefWait(HWND host, HANDLE signal, DWORD milliseconds = 15) {
     PumpHostMessages(host);
-    if (signal) WaitForSingleObject(signal, milliseconds);
-    else Sleep(milliseconds);
+    if (signal) {
+        MsgWaitForMultipleObjects(1, &signal, FALSE, milliseconds, QS_ALLINPUT);
+    } else {
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, milliseconds, QS_ALLINPUT);
+    }
+    PumpHostMessages(host);
 }
 
 // Native static hosts store their fitted bitmap in GWLP_USERDATA; mpv hosts
@@ -636,10 +644,15 @@ struct MpvProcessController::Impl {
         bool complete = false;
         while (GetTickCount64() < deadline && player.Running() && !Cancelled()) {
             PumpHostMessages(player.host);
-            if (WaitForSingleObject(event.Get(), 15) == WAIT_OBJECT_0) {
+            const auto remaining = deadline > GetTickCount64() ? deadline - GetTickCount64() : 0;
+            const DWORD slice = static_cast<DWORD>((std::min<ULONGLONG>)(15, remaining ? remaining : 1));
+            HANDLE waitHandle = event.Get();
+            const DWORD waited = MsgWaitForMultipleObjects(1, &waitHandle, FALSE, slice, QS_ALLINPUT);
+            if (waited == WAIT_OBJECT_0) {
                 complete = true;
                 break;
             }
+            if (waited == WAIT_OBJECT_0 + 1) PumpHostMessages(player.host);
         }
         if (!complete) {
             // Await cancellation completion before the stack OVERLAPPED/buffer go away.
@@ -734,11 +747,11 @@ struct MpvProcessController::Impl {
         while (GetTickCount64() < deadline && player.Running() && !Cancelled()) {
             Json path;
             Json frame;
-            const auto commandDeadline = (std::min)(deadline, GetTickCount64() + kCommandTimeout);
+            const auto commandDeadline = (std::min)(deadline, GetTickCount64() + kStartupCommandTimeout);
             if (Request(player, Json::array({"get_property", "path"}), &path, commandDeadline) &&
                 path.is_string() && SamePath(path.get<std::string>(), media) &&
                 Request(player, Json::array({"get_property", "video-frame-info"}), &frame,
-                        (std::min)(deadline, GetTickCount64() + kCommandTimeout)) &&
+                        (std::min)(deadline, GetTickCount64() + kStartupCommandTimeout)) &&
                 player.loaded && frame.is_object() && !frame.empty()) {
                 PumpHostMessages(player.host);
                 error.clear();
@@ -747,14 +760,15 @@ struct MpvProcessController::Impl {
             if (error == "MPV_IPC_TIMEOUT" || error == "MPV_IPC_DISCONNECTED" ||
                 error == "MPV_PROCESS_EXITED" || error == "MPV_IPC_INVALID_REPLY" ||
                 error == "MPV_CANCELLED") return false;
-            BriefWait(player.host, player.process.Get(), 20);
+            BriefWait(player.host, player.process.Get(), 50);
         }
         return Fail(Cancelled() ? "MPV_CANCELLED" :
             player.Running() ? "MPV_FIRST_FRAME_TIMEOUT" : "MPV_PROCESS_EXITED");
     }
 
     bool Load(Player& player, const std::string& media) {
-        const auto deadline = GetTickCount64() + kStartupTimeout;
+        const auto startedAt = GetTickCount64();
+        const auto deadline = startedAt + kStartupTimeout;
         player.loaded = false;
         player.ResetProgress();
         // Protected media goes through the stream plugin's named pipe rather
@@ -762,8 +776,19 @@ struct MpvProcessController::Impl {
         const auto piped = player.streamPlugin ? wallpaper_pipe::PlayerUrl(media) : std::string{};
         const auto& target = piped.empty() ? media : piped;
         if (!Request(player, Json::array({"loadfile", target, "replace"}), nullptr,
-                     (std::min)(deadline, GetTickCount64() + kCommandTimeout))) return false;
-        return Ready(player, target, deadline);
+                     (std::min)(deadline, GetTickCount64() + kStartupCommandTimeout))) {
+            diag::Log("wallpaper", "loadfile failed error=" + error +
+                " elapsedMs=" + std::to_string(GetTickCount64() - startedAt) +
+                " streamPlugin=" + std::to_string(player.streamPlugin ? 1 : 0));
+            return false;
+        }
+        if (!Ready(player, target, deadline)) {
+            diag::Log("wallpaper", "ready failed error=" + error +
+                " elapsedMs=" + std::to_string(GetTickCount64() - startedAt) +
+                " streamPlugin=" + std::to_string(player.streamPlugin ? 1 : 0));
+            return false;
+        }
+        return true;
     }
 
     bool SwitchMedia(Player& player, const std::string& media,
@@ -1066,10 +1091,17 @@ struct MpvProcessController::Impl {
         startup.dwFlags = STARTF_USESHOWWINDOW;
         startup.wShowWindow = SW_HIDE;
         PROCESS_INFORMATION process{};
-        if (!CreateProcessW(program.c_str(), commandLine.data(), nullptr, nullptr, FALSE,
+        DWORD previousErrorMode = 0;
+        const bool errorModeChanged = SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX, &previousErrorMode) != FALSE;
+        const BOOL created = CreateProcessW(program.c_str(), commandLine.data(), nullptr, nullptr, FALSE,
                             CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-                            nullptr, program.parent_path().c_str(), &startup, &process))
+                            nullptr, program.parent_path().c_str(), &startup, &process);
+        const DWORD createError = created ? ERROR_SUCCESS : GetLastError();
+        if (errorModeChanged) SetThreadErrorMode(previousErrorMode, nullptr);
+        if (!created) {
+            SetLastError(createError);
             return Fail("MPV_PROCESS_START_FAILED");
+        }
         player.process.Reset(process.hProcess);
         player.processId = process.dwProcessId;
         Handle thread(process.hThread);

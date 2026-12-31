@@ -98,6 +98,7 @@ public:
         for (auto& item : items_) if (item) item->SetMaterialSelectionHandler(material_);
     }
     std::wstring State() const { return Tagged(Selected().State()); }
+    std::wstring TagState(std::wstring state) const { return Tagged(std::move(state)); }
     // source: the widget window a native menu acted on, when there is one;
     // a command from the settings page goes to the selected widget.
     std::optional<std::wstring> HandlePage(ui::PageCommand command, HWND source = nullptr) {

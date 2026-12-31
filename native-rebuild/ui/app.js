@@ -28,6 +28,7 @@ import {
   rememberedHomeSlide,
 } from "./pages.js";
 import {updateClockPreview} from './clock.js';
+import {syncWeatherControls} from './weather.js';
 import {mountRadialShortcut} from './radial.js';
 import {mountDockSummonShortcut,syncDockControls} from './dock.js';
 import {islandStatus,syncIslandControls,validIslandHoverDelay,previewIslandHoverDelay} from './dynamic-island.js';
@@ -83,7 +84,7 @@ const diagnostics = {
   },
   buildReport: options => buildDiagnosticReport({
     ...options,
-    version: "1.8.3",
+    version: "1.8.4",
     events: diagnosticsRecorder.list(),
     health: diagnosticsRecorder.health(),
     native: diagnosticsRecorder.native(),
@@ -370,6 +371,14 @@ function dispatch(event) {
   if ((event.type==="host" && ["wallpaper-engagement-state","account-state"].includes(event.message.type)) ||
     event.type==="wallpaper-like-request") {
     syncWallpaperControls(content,state,wallpaperPreview.playing);
+    return;
+  }
+  if(event.type==='host' && event.message.type==='weather-city-results') {
+    syncWeatherControls(content,state);
+    return;
+  }
+  if(event.type==='weather-city-search' || event.type==='weather-city-search-clear') {
+    syncWeatherControls(content,state);
     return;
   }
   if(event.type==='host' && event.message.type==='music-desktop-state') {
@@ -689,12 +698,21 @@ function continueWallpaperPreview() {
   lease.started=true;
   playWallpaperPreviewAttempt(lease,media,source,candidate);
 }
-function ensureWallpaperCatalog() {
-  if (!["home","wallpaperOfficial","wallpaperDetail","search","music"].includes(state.view) || state.wallpaperCatalogRequested ||
+let lastWallpaperCatalogRetryAt=0;
+function ensureWallpaperCatalog({force=false}={}) {
+  if (!["home","wallpaperOfficial","wallpaperDetail","search","music"].includes(state.view) ||
     ["loading","saving","unavailable"].includes(state.wallpaperStatus) || state.wallpaper.catalogStatus==="loading") return;
+  const err=String(state.wallpaper.catalogError||"");
+  const offlineFailed=state.wallpaper.catalogStatus==="failed" || err.startsWith("WALLPAPER_CATALOG_OFFLINE");
+  const now=Date.now();
+  if (state.wallpaperCatalogRequested) {
+    if (!offlineFailed) return;
+    if (!force && now-lastWallpaperCatalogRetryAt<15000) return;
+  }
+  lastWallpaperCatalogRetryAt=now;
   state=reduce(state,{type:"wallpaper-catalog-requested"});
-  if (state.wallpaper.catalogStatus==="idle" || state.wallpaper.catalogStatus==="failed") requestWallpaper("refresh");
-  else if (state.wallpaper.catalogError==="WALLPAPER_CATALOG_CACHED") requestWallpaper("refreshVideos");
+  if (state.wallpaper.catalogStatus==="idle" || offlineFailed) requestWallpaper("refresh");
+  else if (err==="WALLPAPER_CATALOG_CACHED") requestWallpaper("refreshVideos");
 }
 function syncWallpaperStats() {
   const id=state.view==="wallpaperDetail" ? selectedWallpaper(state)?.officialId || "" : "";
@@ -767,11 +785,34 @@ function wallpaperAction(button) {
     requestWallpaper(action,{display:button.dataset.wallpaperDisplay || state.wallpaperDisplay});
   }
   else if (action==="pauseFullscreen") requestWallpaper(action,{value:!state.wallpaper.pauseFullscreen});
-  else if (["refresh","import","stopAll","cancel"].includes(action)) requestWallpaper(action);
+  else if (action==="refresh") {
+    lastWallpaperCatalogRetryAt=Date.now();
+    wallpaperPreloader.clearFailed();
+    unmountWallpaperImages.retryFailed();
+    requestWallpaper(action);
+  }
+  else if (["import","stopAll","cancel"].includes(action)) requestWallpaper(action);
+}
+let weatherCitySearchSeq=0;
+function triggerWeatherCitySearch() {
+  const input=content.querySelector('[data-weather-city-input]');
+  const query=input?.value?.trim()||'';
+  if(!query){dispatch({type:'weather-city-search-clear'});return;}
+  const requestId=++weatherCitySearchSeq;
+  dispatch({type:'weather-city-search',requestId,query});
+  if(!bridge.weather('searchCity',{requestId,query}))
+    dispatch({type:'host',message:{version:1,type:'weather-city-results',requestId,query,results:[],error:'network'}});
 }
 function request(scope, key, ...values) {
   if ((scope === 'clock' ? state.status : state[`${scope}Status`]) === 'saving') return;
   if (['taskbar','minimize','radial','dock','dynamicIsland'].includes(scope) && state[`${scope}Status`]==='loading') return;
+  if (scope==='weather' && key==='city' && values.length===1) {
+    const city=values[0];
+    if (bridge.weather('setCity',{value:city}) || bridge.send(scope,key,city))
+      dispatch({type:'request',scope,key,value:city});
+    else dispatch({type:'unavailable',scope});
+    return;
+  }
   if (bridge.send(scope, key, ...values))
     dispatch({ type: "request", scope, key, value:values[0] });
   else dispatch({ type: "unavailable", scope });
@@ -842,6 +883,12 @@ content.addEventListener("click", (event) => {
         [...modules, ...widgets].find((i) => i.id === id)?.title || "此功能";
       dispatch({ type: "navigate", view: "unavailable" });
     }
+  } else if (button.dataset.action === "weather-city-search") {
+    triggerWeatherCitySearch();
+  } else if (button.dataset.weatherPickCity) {
+    const cityId=button.dataset.weatherPickCity;
+    dispatch({type:'weather-city-search-clear'});
+    request('weather','city',cityId);
   } else if (button.dataset.action === "notes-toggle") {
     if (!state.notes.pending && bridge.notes("setActive", {value:!state.notes.enabled})) {
       state = {...state, notes:{...state.notes, pending:true}};
@@ -918,6 +965,11 @@ document.addEventListener("click",event=>{
   setWallpaperPanel(null,{restoreFocus:true});
 });
 document.addEventListener("keydown",event=>{
+  if(state.view==='weather'&&event.key==='Enter'&&event.target?.matches?.('[data-weather-city-input]')){
+    event.preventDefault();
+    triggerWeatherCitySearch();
+    return;
+  }
   if(state.view==='music'&&event.key==='Escape'&&!event.defaultPrevented&&!event.repeat&&
     !document.querySelector('dialog[open]')&&exitMusicFullscreen()){
     event.preventDefault();
@@ -999,6 +1051,12 @@ content.addEventListener(
 );
 document.addEventListener("visibilitychange", updateVisibility);
 window.addEventListener("focus", dailyUpdateReminder.tryShow);
+const onNetworkOnline = () => {
+  wallpaperPreloader.clearFailed();
+  unmountWallpaperImages.retryFailed();
+  ensureWallpaperCatalog({force:true});
+};
+window.addEventListener("online", onNetworkOnline);
 const unsubscribe = bridge.subscribe((message) => {
   interactionMotion.capture();
   if(message.type==='island-tools-state') {
@@ -1128,6 +1186,7 @@ const unsubscribe = bridge.subscribe((message) => {
   } else dispatch({ type: "host", message });
 });
 window.addEventListener("beforeunload", () => {
+  window.removeEventListener("online", onNetworkOnline);
   islandTools.dispose();glass.dispose();
   clearTimeout(islandNotificationTimeout);unmountIslandNotifications();
   interactionMotion.dispose();

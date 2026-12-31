@@ -1,6 +1,9 @@
 #include "platform/windows/taskbar/taskbar_payload.h"
+#include "platform/windows/diagnostics/runtime_log.h"
 #include <windows.h>
+#include <aclapi.h>
 #include <bcrypt.h>
+#include <sddl.h>
 #include <array>
 #include <fstream>
 #include <string>
@@ -72,17 +75,71 @@ bool HashMatches(const std::filesystem::path& path, const char* expected) {
     }
     return actual == expected;
 }
+void StripZoneIdentifier(const std::filesystem::path& path) {
+    const auto stream = path.wstring() + L":Zone.Identifier";
+    DeleteFileW(stream.c_str());
+}
+void GrantAppPackageReadExecute(const std::filesystem::path& path, bool isDirectory) {
+    if (path.empty() || !NoReparse(path)) return;
+    static constexpr const wchar_t* kPackageSids[] = {
+        L"S-1-15-2-1",  // ALL APPLICATION PACKAGES
+        L"S-1-15-2-2",  // ALL RESTRICTED APPLICATION PACKAGES
+    };
+    std::vector<PSID> sids;
+    std::vector<EXPLICIT_ACCESSW> accesses;
+    for (const auto* sidText : kPackageSids) {
+        PSID sid = nullptr;
+        if (!ConvertStringSidToSidW(sidText, &sid) || !sid) continue;
+        sids.push_back(sid);
+        EXPLICIT_ACCESSW ea{};
+        ea.grfAccessPermissions = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+        ea.grfAccessMode = GRANT_ACCESS;
+        ea.grfInheritance = isDirectory ? (CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE) : NO_INHERITANCE;
+        ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        ea.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+        ea.Trustee.ptstrName = reinterpret_cast<LPWSTR>(sid);
+        accesses.push_back(ea);
+    }
+    if (accesses.empty()) return;
+    PACL oldDacl = nullptr;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    const auto objectPath = path.wstring();
+    const DWORD queryErr = GetNamedSecurityInfoW(
+        objectPath.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+        nullptr, nullptr, &oldDacl, nullptr, &sd);
+    if (queryErr == ERROR_SUCCESS) {
+        PACL newDacl = nullptr;
+        const DWORD aclErr = SetEntriesInAclW(
+            static_cast<ULONG>(accesses.size()), accesses.data(), oldDacl, &newDacl);
+        if (aclErr == ERROR_SUCCESS && newDacl) {
+            const DWORD setErr = SetNamedSecurityInfoW(
+                const_cast<LPWSTR>(objectPath.c_str()), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                nullptr, nullptr, newDacl, nullptr);
+            if (setErr != ERROR_SUCCESS) {
+                diag::Log("taskbar", "failed to apply AppPackage RX ACL err=" + std::to_string(setErr));
+            }
+            LocalFree(newDacl);
+        }
+        if (sd) LocalFree(sd);
+    }
+    for (PSID sid : sids) LocalFree(sid);
+}
 bool StageFile(const std::filesystem::path& source, const std::filesystem::path& target, const char* hash) {
     if (!NoReparse(source) || !NoReparse(target)) return false;
-    if (HashMatches(target, hash)) return true;
+    if (HashMatches(target, hash)) {
+        StripZoneIdentifier(target);
+        return true;
+    }
     std::error_code error;
     std::filesystem::create_directories(target.parent_path(), error);
     if (error || !NoReparse(target.parent_path())) return false;
     const auto temporary = std::filesystem::path(target.wstring() + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp");
     if (!NoReparse(temporary) || !CopyFileW(source.c_str(), temporary.c_str(), FALSE)) return false;
+    StripZoneIdentifier(temporary);
     const bool ok = HashMatches(temporary, hash) &&
         MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
     if (!ok) DeleteFileW(temporary.c_str());
+    else StripZoneIdentifier(target);
     return ok;
 }
 }  // namespace
@@ -115,6 +172,26 @@ taskbar::Error StageTaskbarPayload(const TaskbarPaths& paths, bool arm64,
     }
     if (!StageFile(paths.payloadRoot / L"settings.json", destination / L"settings.json", SettingsHash))
         return taskbar::Error::PayloadIntegrity;
+    // Windows 11 InitializeXamlDiagnosticsEx injects ExplorerTAP.dll into Explorer's
+    // AppContainer/UWP XAML diagnostics context. Portable zips unpacked into user
+    // folders or %LOCALAPPDATA% lack ALL APPLICATION PACKAGES (S-1-15-2-1) RX ACLs,
+    // causing E_ACCESSDENIED (0x80070005). Grant RX explicitly on staged dirs/DLLs.
+    GrantAppPackageReadExecute(paths.cacheRoot, true);
+    GrantAppPackageReadExecute(paths.cacheRoot / L"2026.1", true);
+    GrantAppPackageReadExecute(destination, true);
+    for (const auto& file : Files) {
+        const auto hash = arm64 ? file.arm64 : file.x64;
+        if (!hash) continue;
+        GrantAppPackageReadExecute(destination / file.file, false);
+    }
+    wchar_t tempDir[MAX_PATH + 2]{};
+    const DWORD tempLen = GetTempPathW(MAX_PATH + 1, tempDir);
+    if (tempLen > 0 && tempLen <= MAX_PATH) {
+        std::error_code ec;
+        const auto coreTemp = std::filesystem::path(tempDir) / L"Lume Taskbar Core";
+        std::filesystem::create_directories(coreTemp, ec);
+        if (!ec && NoReparse(coreTemp)) GrantAppPackageReadExecute(coreTemp, true);
+    }
     executable = destination / L"LumeTaskbarCore.exe";
     return taskbar::Error::None;
 }

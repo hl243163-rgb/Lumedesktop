@@ -6,6 +6,14 @@ lume_enable_native_warnings(lume-external-lyrics-test)
 add_test(NAME lume-external-lyrics-test COMMAND lume-external-lyrics-test)
 set_tests_properties(lume-external-lyrics-test PROPERTIES TIMEOUT 10 LABELS "isolated;dynamic-island")
 
+add_executable(lume-media-session-selector-test media_session_selector_test.cpp)
+target_include_directories(lume-media-session-selector-test PRIVATE ../..)
+target_compile_features(lume-media-session-selector-test PRIVATE cxx_std_17)
+set_target_properties(lume-media-session-selector-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+lume_enable_native_warnings(lume-media-session-selector-test)
+add_test(NAME lume-media-session-selector-test COMMAND lume-media-session-selector-test)
+set_tests_properties(lume-media-session-selector-test PROPERTIES TIMEOUT 10 LABELS "isolated;dynamic-island")
+
 add_executable(lume-island-notification-preferences-test island_notification_preferences_test.cpp
   ../../apps/shell/island_notification_preferences.cpp)
 target_include_directories(lume-island-notification-preferences-test PRIVATE ../..)

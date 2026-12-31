@@ -109,7 +109,7 @@ std::string Upper(std::string text) {
 Json Request(const HttpTransport& transport, std::string url, const Cancellation& cancel, bool direct = false) {
     Check(cancel);
     HttpRequest request{std::move(url),
-        {{"Accept", "application/json"}, {"User-Agent", "Lume/1.8.3 (desktop weather)"}},
+        {{"Accept", "application/json"}, {"User-Agent", "Lume/1.8.4 (desktop weather)"}},
         direct ? 4000u : 6000u, LocationMaxBytes};
     request.direct = direct;
     auto reply = transport(request, cancel);
@@ -255,7 +255,9 @@ LocationResult WeatherLocation::Resolve(std::string_view city, const Cancellatio
             return location;
         };
         // Windows can also return IP/default locations. Only precise fresh fixes
-        // may skip IP corroboration and acquire the short device hold.
+        // may skip IP corroboration and acquire the short device hold. Keep a
+        // coarse Windows default/IP fix as fallback if direct IP lookups fail.
+        std::optional<Location> deviceFallback;
         if (device_) {
             try {
                 const auto location = device_(now, cancel);
@@ -267,6 +269,12 @@ LocationResult WeatherLocation::Resolve(std::string_view city, const Cancellatio
                         Accept(*resolved, Origin::Device, clock_());
                         return {trusted_->location, ProviderError::None};
                     }
+                } else if (location && ValidLocation(location->location) &&
+                           !(location->location.latitude == 0 && location->location.longitude == 0) &&
+                           (location->source == DeviceLocationSource::Default ||
+                            location->source == DeviceLocationSource::Ip ||
+                            location->source == DeviceLocationSource::Unknown)) {
+                    deviceFallback = location->location;
                 }
             } catch (const Cancelled&) { throw; } catch (const std::exception&) {}
             Check(cancel);
@@ -325,7 +333,16 @@ LocationResult WeatherLocation::Resolve(std::string_view city, const Cancellatio
             } catch (const Cancelled&) { throw; } catch (const std::exception&) {}
             Check(cancel);
         }
-        if (candidates.empty()) { pending_.reset(); Persist(); return keep(); }
+        if (candidates.empty()) {
+            if (!trusted_ && deviceFallback) {
+                if (const auto resolved = finish(*deviceFallback, true)) {
+                    Check(cancel);
+                    Accept(*resolved, Origin::Ip, clock_());
+                    return {trusted_->location, ProviderError::None};
+                }
+            }
+            pending_.reset(); Persist(); return keep();
+        }
         // Coordinates without a city are a fallback. A coarse result must
         // not veto or confirm a more specific result from the other provider.
         if (candidates.size() == 2 && candidates[0].name.empty() != candidates[1].name.empty())
@@ -333,12 +350,16 @@ LocationResult WeatherLocation::Resolve(std::string_view city, const Cancellatio
         const bool agreement = candidates.size() == 2 && DistanceKm(candidates[0], candidates[1]) <= NearKm;
         Location candidate = candidates.front();
         if (candidates.size() == 2 && !agreement) {
-            // Two disagreeing providers are not evidence that the user moved.
-            const auto near = std::find_if(candidates.begin(), candidates.end(), [&](const auto& item) {
-                return trusted_ && DistanceKm(trusted_->location, item) <= NearKm;
-            });
-            if (near == candidates.end()) { pending_.reset(); Persist(); return keep(); }
-            candidate = *near;
+            // Two disagreeing providers must not override an existing trusted anchor,
+            // but on a fresh start (no anchor yet) pick the primary plausible provider
+            // instead of dropping both and stranding the user without weather.
+            if (trusted_) {
+                const auto near = std::find_if(candidates.begin(), candidates.end(), [&](const auto& item) {
+                    return DistanceKm(trusted_->location, item) <= NearKm;
+                });
+                if (near == candidates.end()) { pending_.reset(); Persist(); return keep(); }
+                candidate = *near;
+            }
         }
         if (trusted_ && DistanceKm(trusted_->location, candidate) > NearKm && !agreement) {
             if (!pending_ || DistanceKm(*pending_, candidate) > NearKm || now - pendingAt_ < Minute) {

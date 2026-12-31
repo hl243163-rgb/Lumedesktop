@@ -37,8 +37,11 @@ function verifyDescriptor(stage, descriptorPath) {
     const inventorySha256 = sha256(safeFile(stage, 'runtime-inventory.json'));
     if (descriptor.schemaVersion !== 1 || descriptor.id !== inventorySha256)
         throw new Error('Runtime descriptor does not match the bundled inventory');
-    if (!/^[a-f0-9]{64}$/.test(descriptor.sha256) ||
-        descriptor.url !== `https://static.lumedesktop.com/downloads/LumeMusicRuntime-${descriptor.sha256.slice(0, 16)}.zip` ||
+    const suffix = `/LumeMusicRuntime-${descriptor.sha256.slice(0, 16)}.zip`;
+    const urlOk = descriptor.url === `https://static.lumedesktop.com/downloads${suffix}` ||
+        (descriptor.url.startsWith('https://github.com/hl243163-rgb/Lumedesktop/releases/download/') &&
+         descriptor.url.endsWith(suffix));
+    if (!/^[a-f0-9]{64}$/.test(descriptor.sha256) || !urlOk ||
         !Number.isSafeInteger(descriptor.size) || descriptor.size < 22 ||
         !Number.isSafeInteger(descriptor.unpackedBytes) || descriptor.unpackedBytes <= 0)
         throw new Error('Invalid runtime download descriptor');

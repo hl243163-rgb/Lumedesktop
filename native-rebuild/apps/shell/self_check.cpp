@@ -127,16 +127,16 @@ SelfCheck Wallpaper(const fs::path& install) {
 // Helper programs security software tends to quarantine: without
 // LumeIconHost.exe the organizer shows no icons (items still open in process).
 SelfCheck Helpers(const fs::path& install) {
-    SelfCheck check{"helpers", CheckStatus::Ok, "辅助程序", "图标与音乐辅助程序齐全", {}};
+    SelfCheck check{"helpers", CheckStatus::Ok, "辅助程序", "图标、本地与在线音乐辅助文件齐全", {}};
     std::string missing;
-    for (const auto* name : {L"LumeIconHost.exe", L"LumeMusicHost.exe"}) {
+    for (const auto* name : {L"LumeIconHost.exe", L"LumeMusicHost.exe", L"music-runtime.json"}) {
         std::error_code error;
         if (!fs::is_regular_file(install / name, error)) missing += (missing.empty() ? "" : "、") + Utf8(name);
     }
     if (!missing.empty()) {
         check.status = CheckStatus::Problem;
-        check.detail = "缺少 " + missing + "（图标收纳的图标、本地音乐可能无法使用）";
-        check.fix = "安全软件可能删除了这些文件：把 Lume 安装目录加入信任区后重新安装 Lume。";
+        check.detail = "缺少 " + missing + "（图标收纳、本地或在线音乐可能无法使用）";
+        check.fix = "安全软件可能删除了这些文件，或便携包缺少在线音乐清单：把 Lume 目录加入信任区后重新下载完整包。";
     }
     return check;
 }
@@ -205,6 +205,36 @@ SelfCheck Taskbar(const fs::path& install, bool transparency = true) {
     const bool windows11 = Build() >= 22000;
     const bool missingCore = transparency && windows11 && !fs::is_regular_file(core, error);
     if (missingCore) problems.push_back("缺少 LumeTaskbarCore.exe");
+    bool elevationMismatch = false;
+    if (transparency && windows11) {
+        auto isElevated = [](HANDLE proc, bool& out) {
+            HANDLE tok = nullptr;
+            if (!OpenProcessToken(proc, TOKEN_QUERY, &tok) || !tok) return false;
+            TOKEN_ELEVATION info{};
+            DWORD len = 0;
+            const bool ok = GetTokenInformation(tok, TokenElevation, &info, sizeof(info), &len) != FALSE;
+            CloseHandle(tok);
+            if (ok) out = info.TokenIsElevated != 0;
+            return ok;
+        };
+        bool selfElev = false;
+        if (isElevated(GetCurrentProcess(), selfElev) && selfElev) {
+            const HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+            DWORD explorerPid = 0;
+            if (tray) GetWindowThreadProcessId(tray, &explorerPid);
+            if (explorerPid) {
+                const HANDLE exp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, explorerPid);
+                if (exp) {
+                    bool expElev = false;
+                    if (isElevated(exp, expElev) && !expElev) {
+                        elevationMismatch = true;
+                        problems.push_back("Lume 当前以管理员身份运行，而系统任务栏（explorer.exe）为普通权限，会导致透明接入被拒绝（0x80070005）");
+                    }
+                    CloseHandle(exp);
+                }
+            }
+        }
+    }
     if (transparency && windows11) {
         using namespace platform::windows;
         const auto frameworks = QueryTaskbarFrameworks(std::string(Arch()) == "arm64");
@@ -259,6 +289,8 @@ SelfCheck Taskbar(const fs::path& install, bool transparency = true) {
             check.fix += "请重新启用透明任务栏，Lume 会自动补齐所需框架；若仍失败，请导出诊断报告。";
         if (!found.empty())
             check.fix += "同时只能有一个程序修改任务栏：退出上面列出的程序（或其开机启动）后，重新打开透明任务栏。";
+        if (elevationMismatch)
+            check.fix += "请完全退出 Lume 后不要勾选“以管理员身份运行”，以普通用户权限重新打开 Lume。";
         if (missingCore)
             check.fix += "请把 Lume 安装目录加入安全软件信任区后重新安装，以恢复缺少的核心文件。";
     } else if (!listed) {

@@ -21,7 +21,7 @@ export function validAccountCommand(action, fields) {
 export function validApplicationSettingsCommand(action, fields) {
   if (action==="removeGame") return exact(fields,["value"]) && integer(fields.value) && fields.value<16;
   if (["interfaceScale","previewInterfaceScale"].includes(action))
-    return exact(fields,["value"]) && Number.isInteger(fields.value) && fields.value>=50 && fields.value<=75;
+    return exact(fields,["value"]) && Number.isInteger(fields.value) && fields.value>=50 && fields.value<=150;
   if (action === "language")
     return exact(fields, ["value"]) && ["zh-CN", "zh-TW", "en"].includes(fields.value);
   if (action === "uiTheme")
@@ -70,7 +70,7 @@ export function validApplicationSettingsState(message) {
   const shapes=[settingsKeys,withPaths,keys,pathKeys];
   const validShapes=hasTheme?shapes.map(shape=>[...shape,"uiTheme"]):shapes;
   if (!validShapes.some(shape=>exact(message,shape))) return false;
-  if (withScale && (!Number.isInteger(message.interfaceScale)||message.interfaceScale<50||message.interfaceScale>75))return false;
+  if (withScale && (!Number.isInteger(message.interfaceScale)||message.interfaceScale<50||message.interfaceScale>150))return false;
   if (Object.hasOwn(message||{},"dataDirectory") &&
     !(text(message.dataDirectory, 260) && text(message.wallpaperDirectory, 260))) return false;
   if (hasTheme && !["dark-violet","light-blue"].includes(message.uiTheme)) return false;

@@ -53,7 +53,7 @@ DecodedPreferences DecodePreferences(std::string_view bytes) noexcept {
         }
         if (hasScale) {
             const auto& percent = json["interfaceScale"];
-            if (!percent.is_number_integer() || percent < 50 || percent > 75)
+            if (!percent.is_number_integer() || percent < 50 || percent > 150)
                 return {{}, "preferences-invalid"};
             preferences.interfaceScale = percent.get<int>();
         }

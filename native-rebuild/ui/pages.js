@@ -213,7 +213,7 @@ function wallpaperGrid(state,collection) {
   // loaded image catalog is a failure, not an empty official library.
   const failedKinds=source==="official" ? [...String(state.wallpaper.catalogError||"").matchAll(/(?:^|[:;])(video|image):/g)].map(match=>match[1]) : [];
   const collectionFailed=source==="official" && !query && state.wallpaper.catalogStatus!=="loading" &&
-    (kind==="all" ? failedKinds.length>0 : failedKinds.includes(kind));
+    (state.wallpaper.catalogStatus==="failed" || (kind==="all" ? failedKinds.length>0 : failedKinds.includes(kind)));
   if (!items.length && collectionFailed) {
     return `<div class="empty" role="status">${t("官方目录加载失败，请重试","Could not load the official library. Please try again.")} <button class="wallpaper-retry" data-wallpaper-action="refresh"${disabled(wallpaperBusy(state))}>${t("重试","Retry")}</button></div>`;
   }
@@ -233,7 +233,10 @@ function wallpaperLibraryFooter(state,collection) {
   const catalogNotice=collection.source==="official" ? wallpaperError(state.wallpaper.catalogError) : "";
   const feedback=notice || catalogNotice || (catalogError ? wallpaperError(state.wallpaper.catalogError) : "");
   const pagination=collection.total ? wallpaperPagination(collection.page,collection.pages,collection.total) : "";
-  return `${pagination}${feedback ? `<span class="wallpaper-inline-notice${catalogError ? " error" : ""}" role="status">${h(feedback)}</span>` : ""}`;
+  const canRetry=collection.source==="official" && state.wallpaper.catalogStatus!=="loading" &&
+    (catalogError || Boolean(state.wallpaper.catalogError));
+  const retryButton=canRetry ? ` <button class="wallpaper-retry" data-wallpaper-action="refresh"${disabled(wallpaperBusy(state))}>${t("重试","Retry")}</button>` : "";
+  return `${pagination}${feedback ? `<span class="wallpaper-inline-notice${catalogError ? " error" : ""}" role="status">${h(feedback)}${retryButton}</span>` : ""}`;
 }
 export function library(state) {
   const collection=wallpaperCollection(state);
@@ -450,9 +453,11 @@ export function updateHomeCarousel(root, state) {
   };
   hero.querySelector(".preview.prev")?.remove();
   const previous = hero.querySelector(".preview.current");
+  const previousImg = typeof previous?.querySelector === "function" ? previous.querySelector("img[data-wallpaper-preview]") : null;
+  const previousHealthy = !image || !previousImg || (!previousImg.hidden && Boolean(previousImg.getAttribute?.("src")));
   // A state publish (download progress, widget refresh, resource sampling) must
   // not rebuild and re-decode the same hero: update only the surrounding chrome.
-  if (previous?.dataset?.wallpaperHero === p.id && previous.dataset.wallpaperHeroSrc === image) {
+  if (previousHealthy && previous?.dataset?.wallpaperHero === p.id && previous.dataset.wallpaperHeroSrc === image) {
     syncChrome();
     return;
   }

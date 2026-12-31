@@ -21,7 +21,7 @@ const errors=()=>({
   'core-start':t('任务栏透明服务启动失败，请检查安装文件','Could not start the taskbar transparency service. Check the installation files.'),
   'framework-install':t('任务栏所需的 Windows 框架安装失败，请重新启用功能；若仍失败，请导出问题反馈报告','Could not install the Windows frameworks required by the taskbar. Enable the feature again; if it still fails, export a diagnostic report.'),
   'core-exited':t('任务栏透明服务意外退出，效果尚未恢复','The taskbar transparency service exited unexpectedly. Appearance has not been restored.'),
-  'core-access-denied':t('任务栏透明服务接入系统任务栏时被拒绝访问（0x80070005），已停止自动重试，请导出问题反馈报告','The taskbar transparency service was denied access to the Windows taskbar (0x80070005). Automatic retries have stopped. Export a diagnostic report.'),
+  'core-access-denied':t('任务栏透明服务接入系统任务栏时被拒绝访问（0x80070005），已停止自动重试。请不要以管理员身份运行 Lume，检查安全软件是否拦截了 ExplorerTAP.dll 或关闭冲突的任务栏插件后点击重试','The taskbar transparency service was denied access to the Windows taskbar (0x80070005). Automatic retries have stopped. Run Lume without Administrator elevation, allow ExplorerTAP.dll in security software, close conflicting taskbar mods, then click Retry.'),
   'core-restart-required':t('任务栏接入模块需要重新加载，已停止自动重试。请保存工作后重启 Windows，再启动当前版本的 Lume','The taskbar integration module must be reloaded. Automatic retries have stopped. Save your work and restart Windows, then start the current Lume version.'),
   'core-attach-timeout':t('任务栏接入系统 XAML 超时（0x80070102），已停止自动重试，请导出问题反馈报告','Connecting to the Windows taskbar XAML timed out (0x80070102). Automatic retries have stopped. Export a diagnostic report.'),
   'core-failure':t('任务栏透明服务运行失败，已停止自动重试；请重新启用功能后再试','The taskbar transparency service failed. Automatic retries have stopped; enable the feature again to retry.'),
@@ -70,11 +70,15 @@ export function taskbarNotice(state,{previousStatus,hasInlineStatus=false}={}) {
   if(state.taskbarStatus==='applied' && previousStatus==='saving')return taskbarStatus(state);
   return null;
 }
+const retryableTaskbarErrors=['core-access-denied','core-attach-timeout','core-failure','framework-install','core-restart-required'];
+const taskbarCanRetry=state=>state.taskbarStatus==='error'&&retryableTaskbarErrors.includes(state.taskbarError);
 export function taskbarPage(state,tab='settings') {
   const p=taskbarDisplayedPreferences(state),busy=['saving','loading'].includes(state.taskbarStatus);
+  const canRetry=taskbarCanRetry(state);
   const row=(label,action,value)=>`<div class="setting-row"><label>${label}</label>${toggle(value,label,`taskbar-${action}`,busy)}</div>`;
   const body=tab==='settings'?
-    settingsGroup(row(t('任务栏透明化','Taskbar transparency'),'transparent',p.transparentTaskbar))+
+    settingsGroup(row(t('任务栏透明化','Taskbar transparency'),'transparent',p.transparentTaskbar)+
+      `<div class="setting-row" data-taskbar-retry-row ${canRetry?'':'hidden'}><label>${t('服务恢复','Service recovery')}</label><button type="button" class="settings-reset-button" data-action="taskbar-retry" ${busy?'disabled':''}>${t('重试接入','Retry')}</button></div>`)+
     settingsGroup(row(t('自动隐藏任务栏','Automatically hide taskbar'),'autoHide',p.autoHideTaskbar)+
       `<div class="setting-row" data-taskbar-hide-behavior ${p.autoHideTaskbar?'':'hidden'}><label>${t('隐藏行为','Hiding behavior')}</label>${settingsSelect('taskbar-hide-behavior',t('隐藏行为','Hiding behavior'),p.hideBehavior,hideBehaviorOptions(),busy || !p.autoHideTaskbar)}</div>`)+
     `${settingsReset('taskbar-reset',busy)}`:
@@ -96,6 +100,12 @@ export function syncTaskbarControls(root,state) {
   if(behaviorRow) {
     behaviorRow.hidden=!p.autoHideTaskbar;
     syncSettingsSelect(root,'taskbar-hide-behavior',p.hideBehavior,hideBehaviorOptions(),busy || !p.autoHideTaskbar,true);
+  }
+  const retryRow=root.querySelector('[data-taskbar-retry-row]');
+  if(retryRow) {
+    retryRow.hidden=!taskbarCanRetry(state);
+    const retryBtn=retryRow.querySelector('[data-action="taskbar-retry"]');
+    if(retryBtn)syncSettingsControlBusy(retryBtn,busy);
   }
   const reset=root.querySelector('[data-action="taskbar-reset"]');if(reset)syncSettingsControlBusy(reset,busy);
   const status=root.querySelector('[data-settings-scope="taskbar"] .status');

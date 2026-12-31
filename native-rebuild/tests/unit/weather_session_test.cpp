@@ -138,7 +138,12 @@ int main(){
         const int calls=requests;session.HandlePage(PageCommand::WeatherFrostedGlass);Pump(30);
         Expect(session.Snapshot().window.frosted&&requests==calls,"material change retains weather backend and avoids fetch");
         block=true;session.HandlePage(PageCommand::WeatherRefresh);Pump(25);
-        Expect(session.Snapshot().city=="auto"&&session.Snapshot().window.frosted,"explicit refresh releases a hidden legacy fixed-city choice while retaining appearance");
+        Expect(session.Snapshot().city=="shanghai"&&session.Snapshot().window.frosted,"explicit refresh preserves user-selected city while retaining appearance");
+        const auto customReply=session.HandleApplicationCommand(LR"({"version":1,"scope":"weather","action":"setCity","value":"custom:18.2528,109.5119|Asia/Shanghai|Sanya"})");
+        Expect(customReply&&session.Snapshot().city=="custom:18.2528,109.5119|Asia/Shanghai|Sanya","custom city saved via weather application command");
+        session.HandlePage(PageCommand::WeatherReset);Pump(25);
+        Expect(session.Snapshot().city=="auto","weather reset returns to auto location");
+        session.HandlePage(PageCommand::WeatherFrostedGlass);Pump(25);
         const auto closePoint=MAKELPARAM(rect.right-MulDiv(16,static_cast<int>(dpi),96),MulDiv(14,static_cast<int>(dpi),96));
         const auto beforeClose=requests.load();const auto start=GetTickCount64();
         SendMessageW(hwnd,WM_MOUSEMOVE,0,closePoint);

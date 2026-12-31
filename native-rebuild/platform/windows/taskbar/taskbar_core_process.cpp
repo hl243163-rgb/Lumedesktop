@@ -186,6 +186,26 @@ bool TaskbarXamlReady() {
     const auto tray = FindWindowW(L"Shell_TrayWnd", nullptr);
     return tray && FindWindowExW(tray, nullptr, L"Windows.UI.Composition.DesktopWindowContentBridge", nullptr);
 }
+std::optional<bool> ProcessElevated(HANDLE process) {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(process, TOKEN_QUERY, &token)) return std::nullopt;
+    TOKEN_ELEVATION elevation{};
+    DWORD returned = 0;
+    const BOOL ok = GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &returned);
+    CloseHandle(token);
+    if (!ok || returned < sizeof(elevation)) return std::nullopt;
+    return elevation.TokenIsElevated != 0;
+}
+bool TaskbarElevationMismatch(DWORD explorerPid) {
+    if (!explorerPid) return false;
+    const auto selfElevated = ProcessElevated(GetCurrentProcess());
+    if (!selfElevated || !*selfElevated) return false;
+    const HANDLE explorer = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, explorerPid);
+    if (!explorer) return false;
+    const auto explorerElevated = ProcessElevated(explorer);
+    CloseHandle(explorer);
+    return explorerElevated.has_value() && !*explorerElevated;
+}
 }
 struct TaskbarCoreProcess::Impl {
     Impl(const std::atomic_bool& cancellation, Prepare factory, TaskbarCoreTimings limits, TaskbarCoreProcessApi calls)
@@ -318,6 +338,14 @@ struct TaskbarCoreProcess::Impl {
         if (prepared != Error::None) return prepared;
         diagnosticsFile = launch.diagnosticsFile;
         launchExplorerPid = CurrentExplorerPid();
+        // When Lume runs elevated while explorer.exe is medium-integrity, Windows 11
+        // XAML Diagnostics refuses injection with 0x80070005 and ProgramLog.dll calls
+        // RoFailFastWithErrorContext (0xc0000409). Fail cleanly before launching.
+        if (api.createProcess == CreateProcessW && TaskbarElevationMismatch(launchExplorerPid)) {
+            diag::Log("taskbar", "elevation mismatch: Lume is running as Administrator while explorer.exe is standard user (0x80070005)");
+            reportedFailure = Error::CoreAccessDenied;
+            return Error::CoreAccessDenied;
+        }
         job = api.createJob(nullptr, nullptr);
         if (!job) return Error::CoreStart;
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
@@ -437,4 +465,25 @@ bool TaskbarCoreProcess::ReloadResolved() const {
         current && current != impl_->launchExplorerPid;
 }
 std::uintptr_t TaskbarCoreProcess::ExitSignal() const { return reinterpret_cast<std::uintptr_t>(impl_->process); }
+bool ProcessIsElevated(HANDLE process, bool& elevated) {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(process, TOKEN_QUERY, &token) || !token) return false;
+    TOKEN_ELEVATION info{};
+    DWORD size = 0;
+    const bool ok = GetTokenInformation(token, TokenElevation, &info, sizeof(info), &size) != FALSE;
+    CloseHandle(token);
+    if (ok) elevated = info.TokenIsElevated != 0;
+    return ok;
+}
+bool TaskbarElevationMismatch(DWORD explorerPid) {
+    bool selfElevated = false;
+    if (!ProcessIsElevated(GetCurrentProcess(), selfElevated) || !selfElevated) return false;
+    if (!explorerPid) return false;
+    const HANDLE explorer = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, explorerPid);
+    if (!explorer) return false;
+    bool explorerElevated = false;
+    const bool ok = ProcessIsElevated(explorer, explorerElevated);
+    CloseHandle(explorer);
+    return ok && !explorerElevated;
+}
 }  // namespace lume::platform::windows
